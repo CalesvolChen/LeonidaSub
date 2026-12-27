@@ -2,6 +2,7 @@ use super::report::text_field;
 use leonida_core::i18n::{Locale, Message};
 use leonida_core::ClothingSnapshot;
 use serde_json::Value;
+use std::borrow::Cow;
 
 pub(super) fn place_text(locale: Locale, values: &Value) -> String {
     let raw_dir = values["direction"].as_str().unwrap_or_default().trim();
@@ -34,26 +35,26 @@ pub(super) fn location_report(
     possible: bool,
     historical: bool,
 ) -> String {
-    let role = match values["role"].as_str().unwrap_or_default() {
-        "possible_incident_site" => locale.text(Message::LocPossibleIncident),
-        "possible_sighting" => locale.text(Message::PoliceSightSuspected),
+    let (role, implies_possible) = match values["role"].as_str().unwrap_or_default() {
+        "possible_incident_site" => (locale.text(Message::LocPossibleIncident), true),
+        "possible_sighting" => (locale.text(Message::PoliceSightSuspected), true),
         "last_seen" | "last_reported_vicinity" | "recorded_sighting" => {
-            locale.text(Message::LocLastSeen)
+            (locale.text(Message::LocLastSeen), false)
         }
-        "passed_landmark" => locale.text(Message::DirPast),
-        "departed_from" => locale.text(Message::LocDeparted),
-        "suspect_destination" => locale.text(Message::LocDestination),
-        "camera_sighting" => locale.text(Message::LocCamera),
-        "last_seen_vehicle_site" => locale.text(Message::LocVehicleSeen),
-        "abandoned_vehicle_site" => locale.text(Message::LocAbandonedVehicle),
-        "incident" | "incident_site" => locale.text(Message::LocIncident),
-        "officer_casualty_site" => locale.text(Message::LocCasualty),
-        "police_origin" => locale.text(Message::LocPoliceOrigin),
-        "police_destination" | "unit_destination" => locale.text(Message::LocPoliceDest),
-        "roadblock_site" => locale.text(Message::UnitRoadblock),
-        _ if possible => locale.text(Message::LocPossible),
-        _ if historical => locale.text(Message::LocHistorical),
-        _ => "",
+        "passed_landmark" => (locale.text(Message::DirPast), false),
+        "departed_from" => (locale.text(Message::LocDeparted), false),
+        "suspect_destination" => (locale.text(Message::LocDestination), false),
+        "camera_sighting" => (locale.text(Message::LocCamera), false),
+        "last_seen_vehicle_site" => (locale.text(Message::LocVehicleSeen), false),
+        "abandoned_vehicle_site" => (locale.text(Message::LocAbandonedVehicle), false),
+        "incident" | "incident_site" => (locale.text(Message::LocIncident), false),
+        "officer_casualty_site" => (locale.text(Message::LocCasualty), false),
+        "police_origin" => (locale.text(Message::LocPoliceOrigin), false),
+        "police_destination" | "unit_destination" => (locale.text(Message::LocPoliceDest), false),
+        "roadblock_site" => (locale.text(Message::UnitRoadblock), false),
+        _ if possible => (locale.text(Message::LocPossible), true),
+        _ if historical => (locale.text(Message::LocHistorical), false),
+        _ => ("", false),
     };
     if role.is_empty() {
         place.to_owned()
@@ -63,7 +64,11 @@ pub(super) fn location_report(
         } else {
             place
         };
-        format!("{} {}", qualified(locale, role, possible), stripped)
+        format!(
+            "{} {}",
+            qualified(locale, role, possible && !implies_possible),
+            stripped
+        )
     }
 }
 
@@ -104,6 +109,24 @@ pub(super) fn humanize_key(key: &str) -> String {
         .join(" ")
 }
 
+fn backup_unit_label(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "Backup",
+        Locale::ZhHans | Locale::ZhHant => "增援",
+        Locale::Ja => "増援",
+        Locale::Ko => "지원",
+        Locale::Ru => "Подкрепление",
+        Locale::Fr => "Renforts",
+        Locale::De => "Verstärkung",
+        Locale::It => "Rinforzi",
+        Locale::Pl => "Wsparcie",
+        Locale::PtBr => "Reforços",
+        Locale::Es | Locale::Es419 => "Refuerzos",
+        Locale::Th => "กำลังเสริม",
+        Locale::Tr => "Takviye",
+    }
+}
+
 pub(super) fn map_known_zh_term(locale: Locale, text: &str) -> Option<&'static str> {
     Some(match text.trim() {
         "巡逻车" | "警车" => locale.text(Message::UnitPatrol),
@@ -120,7 +143,7 @@ pub(super) fn map_known_zh_term(locale: Locale, text: &str) -> Option<&'static s
         "劫车" => locale.text(Message::TagCarjack),
         "多名嫌犯" | "多人" => locale.text(Message::TagMultiple),
         "嫌疑人" => locale.text(Message::TagSuspect),
-        "增援" => locale.text(Message::UnitPatrol),
+        "增援" => backup_unit_label(locale),
         _ => return None,
     })
 }
@@ -211,7 +234,14 @@ pub(super) fn clothing_desc(locale: Locale, item: &Value) -> String {
                 .to_ascii_lowercase()
                 .contains(&color.to_ascii_lowercase())
         {
-            format!("{color} {base}")
+            if matches!(
+                locale,
+                Locale::Fr | Locale::Es | Locale::Es419 | Locale::It | Locale::PtBr | Locale::Th
+            ) {
+                format!("{base} {color}")
+            } else {
+                format!("{color} {base}")
+            }
         } else if !base.is_empty() {
             base
         } else {
@@ -220,24 +250,31 @@ pub(super) fn clothing_desc(locale: Locale, item: &Value) -> String {
     }
 }
 
-pub(super) fn deployment_label(locale: Locale, stage_raw: &str) -> &str {
-    match stage_raw {
-        "ordered" => locale.text(Message::StageOrdered),
-        "dispatched" => locale.text(Message::StageDispatched),
-        "requested" => locale.text(Message::StageRequested),
-        "expected" => locale.text(Message::StageExpected),
-        "deploying" => locale.text(Message::StageDeploying),
-        "withdrawing" => locale.text(Message::UnitWithdrawing),
-        "refueling" => locale.text(Message::StageRefueling),
-        "reported" => locale.text(Message::StageReported),
-        "en_route" | "responding" => locale.text(Message::StageEnRoute),
-        "arrived" | "on_scene" => locale.text(Message::StageArrived),
-        "arriving" => locale.text(Message::StageArriving),
-        "returning" => locale.text(Message::StageReturning),
-        "authorized" => locale.text(Message::StageAuthorized),
-        "deployed" => locale.text(Message::StageDeployed),
-        other => other,
+pub(super) fn deployment_label(locale: Locale, stage_raw: &str) -> Cow<'static, str> {
+    let known = match stage_raw {
+        "ordered" => Some(Message::StageOrdered),
+        "dispatched" => Some(Message::StageDispatched),
+        "requested" => Some(Message::StageRequested),
+        "expected" => Some(Message::StageExpected),
+        "deploying" => Some(Message::StageDeploying),
+        "withdrawing" => Some(Message::UnitWithdrawing),
+        "refueling" => Some(Message::StageRefueling),
+        "reported" => Some(Message::StageReported),
+        "en_route" | "responding" => Some(Message::StageEnRoute),
+        "arrived" | "on_scene" => Some(Message::StageArrived),
+        "arriving" => Some(Message::StageArriving),
+        "returning" => Some(Message::StageReturning),
+        "authorized" => Some(Message::StageAuthorized),
+        "deployed" => Some(Message::StageDeployed),
+        _ => None,
+    };
+    if let Some(msg) = known {
+        return Cow::Borrowed(locale.text(msg));
     }
+    if (stage_raw.contains('_') || stage_raw.contains('-')) && !contains_cjk(stage_raw) {
+        return Cow::Owned(humanize_key(stage_raw));
+    }
+    Cow::Owned(stage_raw.to_owned())
 }
 
 pub(super) fn update_clothing(
@@ -267,8 +304,103 @@ pub(super) fn update_clothing(
     }
 }
 
+fn special_vehicle_finish(locale: Locale, key: &str) -> Option<&'static str> {
+    let idx = match locale {
+        Locale::En => 0,
+        Locale::ZhHans => 1,
+        Locale::ZhHant => 2,
+        Locale::Ja => 3,
+        Locale::Ko => 4,
+        Locale::Ru => 5,
+        Locale::Fr => 6,
+        Locale::De => 7,
+        Locale::It => 8,
+        Locale::Pl => 9,
+        Locale::PtBr => 10,
+        Locale::Es => 11,
+        Locale::Es419 => 12,
+        Locale::Th => 13,
+        Locale::Tr => 14,
+    };
+    let table: [&'static str; 15] = match key {
+        "brightly colored" => [
+            "Brightly colored",
+            "亮色",
+            "亮色",
+            "派手な色",
+            "밝은 색상",
+            "Яркий",
+            "Couleur vive",
+            "Auffällig",
+            "Colore acceso",
+            "Jaskrawy",
+            "Cor vibrante",
+            "Color llamativo",
+            "Color llamativo",
+            "สีสด",
+            "Parlak renkli",
+        ],
+        "multi-colored" => [
+            "Multi-colored",
+            "多色",
+            "多色",
+            "多色",
+            "다색",
+            "Разноцветный",
+            "Multicolore",
+            "Mehrfarbig",
+            "Multicolore",
+            "Wielokolorowy",
+            "Multicolorido",
+            "Multicolor",
+            "Multicolor",
+            "หลากสี",
+            "Çok renkli",
+        ],
+        "branded" => [
+            "Branded",
+            "带标识",
+            "帶標識",
+            "ロゴ入り",
+            "로고 부착",
+            "С логотипом",
+            "Avec logo",
+            "Mit Logo",
+            "Con logo",
+            "Z logo",
+            "Com logotipo",
+            "Con logotipo",
+            "Con logotipo",
+            "มีโลโก้",
+            "Logolu",
+        ],
+        "wrapped" => [
+            "Wrapped",
+            "贴膜",
+            "貼膜",
+            "ラッピング",
+            "랩핑",
+            "В плёнке",
+            "Covering",
+            "Foliert",
+            "Con pellicola",
+            "Oklejony",
+            "Envelopado",
+            "Vinilado",
+            "Vinilado",
+            "ติดสติกเกอร์หุ้มรถ",
+            "Kaplamalı",
+        ],
+        _ => return None,
+    };
+    Some(table[idx])
+}
+
 pub(super) fn vehicle_color(locale: Locale, key: &str) -> Option<String> {
-    if locale.is_chinese() {
+    if let Some(special) = special_vehicle_finish(locale, key) {
+        return Some(special.to_owned());
+    }
+    if locale == Locale::ZhHans {
         let s = match key {
             "black" => "黑色",
             "white" => "白色",
@@ -297,10 +429,39 @@ pub(super) fn vehicle_color(locale: Locale, key: &str) -> Option<String> {
             "purple" => "紫色",
             "dark colored" => "深色",
             "light colored" => "浅色",
-            "brightly colored" => "亮色",
-            "multi-colored" => "多色",
-            "branded" => "带标识",
-            "wrapped" => "贴膜",
+            _ => return None,
+        };
+        return Some(s.to_owned());
+    }
+    if locale == Locale::ZhHant {
+        let s = match key {
+            "black" => "黑色",
+            "white" => "白色",
+            "grey" | "gray" => "灰色",
+            "light grey" => "淺灰色",
+            "dark grey" => "深灰色",
+            "silver" => "銀色",
+            "dark silver" => "深銀色",
+            "gold" => "金色",
+            "pink" => "粉色",
+            "red" => "紅色",
+            "dark red" => "暗紅色",
+            "bright red" => "亮紅色",
+            "blue" => "藍色",
+            "dark blue" => "深藍色",
+            "light blue" => "淺藍色",
+            "green" => "綠色",
+            "bright green" => "亮綠色",
+            "brown" => "棕色",
+            "beige" => "米色",
+            "orange" => "橙色",
+            "dark orange" => "深橙色",
+            "bright orange" => "亮橙色",
+            "yellow" => "黃色",
+            "bright yellow" => "亮黃色",
+            "purple" => "紫色",
+            "dark colored" => "深色",
+            "light colored" => "淺色",
             _ => return None,
         };
         return Some(s.to_owned());
@@ -320,9 +481,6 @@ pub(super) fn vehicle_color(locale: Locale, key: &str) -> Option<String> {
         "orange" | "dark orange" | "bright orange" => Message::ColorOrange,
         "yellow" | "bright yellow" => Message::ColorYellow,
         "purple" => Message::ColorPurple,
-        "brightly colored" | "multi-colored" | "branded" | "wrapped" => {
-            return Some(humanize_key(key));
-        }
         _ => return None,
     };
     Some(locale.text(msg).to_owned())

@@ -56,9 +56,12 @@ impl SubtitleDatabase {
         let mut channel_languages = BTreeMap::new();
         let mut channel_source_only = BTreeMap::new();
         let mut plans = BTreeMap::new();
+        let mut scanned = Vec::with_capacity(CHANNELS.len());
 
         for spec in CHANNELS {
-            let plan = resolve_channel_plan(db_root, spec, preferred_lang, &mut warnings);
+            let packs = scan_channel_packs(db_root, spec, Some(&mut warnings));
+            let plan =
+                resolve_channel_plan_from_packs(&packs, spec.name == "police", preferred_lang);
             if let Some(ref lang) = plan.active_lang {
                 channel_languages.insert(spec.name, lang.clone());
             }
@@ -66,9 +69,10 @@ impl SubtitleDatabase {
                 channel_source_only.insert(spec.name, true);
             }
             plans.insert(spec.name, plan);
+            scanned.push(packs);
         }
 
-        let available_languages = discover_languages(db_root);
+        let available_languages = collect_available_languages(&scanned);
         let active_language = resolve_active_language(&available_languages, preferred_lang);
 
         let music = MusicIndex::load_with_plan(
@@ -79,6 +83,7 @@ impl SubtitleDatabase {
             &db_root.join("radio"),
             plans.get("radio").context("missing radio plan")?,
         )?;
+        warnings.extend(radio.recording_warnings.iter().cloned());
         let npc = NpcIndex::load_with_plan(
             &db_root.join("npc"),
             plans.get("npc").context("missing npc plan")?,
@@ -168,13 +173,13 @@ pub(crate) fn single_legacy_plan(path: PathBuf, require_sources: bool) -> Channe
     if !path.is_file() {
         return ChannelLoadPlan::default();
     }
-    let Some(col) = inspect_pack(&path, None, require_sources, None) else {
+    let Some(info) = inspect_pack(&path, None, require_sources, None) else {
         return ChannelLoadPlan::default();
     };
     ChannelLoadPlan {
         primary: Some(SubtitlePackSource {
             path,
-            translated_col: col,
+            translated_col: info.translated_col,
         }),
         baseline: None,
         source_only: false,
@@ -217,7 +222,7 @@ pub(crate) fn load_cues_from_plan(
 fn read_cues_into(
     src: &SubtitlePackSource,
     clear_translated: bool,
-    only_missing_audio: bool,
+    merge_baseline: bool,
     sanitize_speaker: fn(Option<String>) -> Option<String>,
     out: &mut FxHashMap<String, Vec<SubtitleCue>>,
 ) -> Result<usize> {
@@ -234,31 +239,65 @@ fn read_cues_into(
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query([])?;
     let mut added = 0usize;
-    let existing_keys: std::collections::HashSet<String> = if only_missing_audio {
+    let existing_keys: std::collections::HashSet<String> = if merge_baseline {
         out.keys().cloned().collect()
     } else {
         std::collections::HashSet::new()
     };
+    let mut needs_sort: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     while let Some(row) = rows.next()? {
         let audio_id: String = row.get(0)?;
-        if only_missing_audio && existing_keys.contains(&audio_id) {
-            continue;
-        }
+        let start_sec = row.get::<_, f64>(1)? as f32;
+        let end_sec = row.get::<_, f64>(2)? as f32;
+        let source: String = row.get(3)?;
         let (translated, raw_speaker): (String, Option<String>) = if clear_translated {
             (String::new(), row.get(4)?)
         } else {
             (row.get(4)?, row.get(5)?)
         };
-        let cue = SubtitleCue {
-            start_sec: row.get::<_, f64>(1)? as f32,
-            end_sec: row.get::<_, f64>(2)? as f32,
-            source: row.get(3)?,
+        let speaker = sanitize_speaker(raw_speaker);
+
+        if merge_baseline && existing_keys.contains(&audio_id) {
+            if let Some(cues) = out.get_mut(&audio_id) {
+                if let Some(existing) = cues.iter_mut().find(|c| {
+                    (c.start_sec - start_sec).abs() <= 0.05 && (c.end_sec - end_sec).abs() <= 0.05
+                }) {
+                    if existing.source.trim().is_empty() && !source.trim().is_empty() {
+                        existing.source = source;
+                    }
+                    if existing.speaker.is_none() && speaker.is_some() {
+                        existing.speaker = speaker;
+                    }
+                    continue;
+                }
+                cues.push(SubtitleCue {
+                    start_sec,
+                    end_sec,
+                    source,
+                    translated,
+                    speaker,
+                });
+                needs_sort.insert(audio_id);
+                added += 1;
+            }
+            continue;
+        }
+
+        out.entry(audio_id).or_default().push(SubtitleCue {
+            start_sec,
+            end_sec,
+            source,
             translated,
-            speaker: sanitize_speaker(raw_speaker),
-        };
-        out.entry(audio_id).or_default().push(cue);
+            speaker,
+        });
         added += 1;
+    }
+
+    for audio_id in needs_sort {
+        if let Some(cues) = out.get_mut(&audio_id) {
+            cues.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        }
     }
     Ok(added)
 }
@@ -288,12 +327,18 @@ fn detect_translated_column(conn: &Connection) -> Option<&'static str> {
     }
 }
 
+struct PackInspection {
+    translated_col: &'static str,
+    has_non_empty_src: bool,
+    has_sources: bool,
+}
+
 fn inspect_pack(
     path: &Path,
     expected_resource_id: Option<&str>,
     require_sources: bool,
     warnings: Option<&mut Vec<String>>,
-) -> Option<&'static str> {
+) -> Option<PackInspection> {
     let meta = std::fs::metadata(path).ok();
     if !meta.is_some_and(|m| m.is_file() && m.len() > 0) {
         if let Some(w) = warnings {
@@ -372,39 +417,37 @@ fn inspect_pack(
         return None;
     }
 
-    if require_sources {
-        let valid_sources = conn
-            .query_row(
-                "SELECT canonical_source_id FROM subtitle_sources LIMIT 1",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .is_ok_and(|s| !s.trim().is_empty());
-        if !valid_sources {
-            if let Some(w) = warnings {
-                w.push(format!(
-                    "skipped {}: missing or empty subtitle_sources table",
-                    path.display()
-                ));
-            }
-            return None;
+    let has_sources = conn
+        .query_row(
+            "SELECT canonical_source_id FROM subtitle_sources LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .is_ok_and(|s| !s.trim().is_empty());
+
+    if require_sources && !has_sources {
+        if let Some(w) = warnings {
+            w.push(format!(
+                "skipped {}: missing or empty subtitle_sources table",
+                path.display()
+            ));
         }
+        return None;
     }
 
-    Some(col)
-}
+    let has_non_empty_src = conn
+        .query_row(
+            "SELECT 1 FROM subtitle_cue WHERE src IS NOT NULL AND TRIM(src) != '' LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok();
 
-fn has_non_empty_src(path: &Path) -> bool {
-    let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return false;
-    };
-    let _ = conn.busy_timeout(std::time::Duration::ZERO);
-    conn.query_row(
-        "SELECT 1 FROM subtitle_cue WHERE src IS NOT NULL AND TRIM(src) != '' LIMIT 1",
-        [],
-        |_| Ok(()),
-    )
-    .is_ok()
+    Some(PackInspection {
+        translated_col: col,
+        has_non_empty_src,
+        has_sources,
+    })
 }
 
 struct DiscoveredPack {
@@ -412,6 +455,8 @@ struct DiscoveredPack {
     path: PathBuf,
     translated_col: &'static str,
     is_new_layout: bool,
+    has_non_empty_src: bool,
+    has_sources: bool,
 }
 
 fn scan_channel_packs(
@@ -439,17 +484,19 @@ fn scan_channel_packs(
             if !pack_path.exists() {
                 continue;
             }
-            if let Some(col) = inspect_pack(
+            if let Some(info) = inspect_pack(
                 &pack_path,
                 Some(spec.resource_id),
-                require_sources,
+                false,
                 warnings.as_deref_mut(),
             ) {
                 found.push(DiscoveredPack {
                     lang,
                     path: pack_path,
-                    translated_col: col,
+                    translated_col: info.translated_col,
                     is_new_layout: true,
+                    has_non_empty_src: info.has_non_empty_src,
+                    has_sources: info.has_sources,
                 });
             }
         }
@@ -469,17 +516,31 @@ fn scan_channel_packs(
                 continue;
             }
             let pack_path = item.path();
-            if let Some(col) =
+            if let Some(info) =
                 inspect_pack(&pack_path, None, require_sources, warnings.as_deref_mut())
             {
                 found.push(DiscoveredPack {
                     lang: lang.to_owned(),
                     path: pack_path,
-                    translated_col: col,
+                    translated_col: info.translated_col,
                     is_new_layout: false,
+                    has_non_empty_src: info.has_non_empty_src,
+                    has_sources: info.has_sources,
                 });
             }
         }
+    }
+
+    if require_sources && !found.iter().any(|p| p.has_sources) {
+        if let Some(w) = warnings {
+            for p in &found {
+                w.push(format!(
+                    "skipped {}: missing or empty subtitle_sources table and no baseline provides it",
+                    p.path.display()
+                ));
+            }
+        }
+        found.clear();
     }
 
     found.sort_by(|a, b| {
@@ -534,38 +595,51 @@ fn candidate_locales(preferred: &str) -> Vec<String> {
     cands
 }
 
-fn pick_baseline(packs: &[DiscoveredPack]) -> Option<SubtitlePackSource> {
-    packs
-        .iter()
-        .find(|p| p.lang.eq_ignore_ascii_case("zh-Hans") && !p.is_new_layout)
-        .or_else(|| {
-            packs
-                .iter()
-                .find(|p| p.lang.eq_ignore_ascii_case("zh-Hans"))
-        })
-        .or_else(|| packs.iter().find(|p| has_non_empty_src(&p.path)))
-        .or_else(|| packs.first())
-        .map(|p| SubtitlePackSource {
-            path: p.path.clone(),
-            translated_col: p.translated_col,
-        })
+fn pick_baseline(packs: &[DiscoveredPack], prefer_sources: bool) -> Option<SubtitlePackSource> {
+    let select = |require_src_table: bool| {
+        packs
+            .iter()
+            .filter(|p| !require_src_table || p.has_sources)
+            .find(|p| p.lang.eq_ignore_ascii_case("zh-Hans") && !p.is_new_layout)
+            .or_else(|| {
+                packs
+                    .iter()
+                    .filter(|p| !require_src_table || p.has_sources)
+                    .find(|p| p.lang.eq_ignore_ascii_case("zh-Hans"))
+            })
+            .or_else(|| {
+                packs
+                    .iter()
+                    .filter(|p| !require_src_table || p.has_sources)
+                    .find(|p| p.has_non_empty_src)
+            })
+            .or_else(|| packs.iter().find(|p| !require_src_table || p.has_sources))
+    };
+
+    let chosen = if prefer_sources {
+        select(true).or_else(|| select(false))
+    } else {
+        select(false)
+    };
+    chosen.map(|p| SubtitlePackSource {
+        path: p.path.clone(),
+        translated_col: p.translated_col,
+    })
 }
 
-fn resolve_channel_plan(
-    db_root: &Path,
-    spec: ChannelSpec,
+fn resolve_channel_plan_from_packs(
+    packs: &[DiscoveredPack],
+    prefer_sources: bool,
     preferred_lang: &str,
-    warnings: &mut Vec<String>,
 ) -> ChannelLoadPlan {
-    let packs = scan_channel_packs(db_root, spec, Some(warnings));
     if packs.is_empty() {
         return ChannelLoadPlan::default();
     }
-    let baseline = pick_baseline(&packs);
+    let baseline = pick_baseline(packs, prefer_sources);
 
     if is_english_tag(preferred_lang) {
         return ChannelLoadPlan {
-            primary: baseline.clone(),
+            primary: baseline,
             baseline: None,
             source_only: true,
             active_lang: Some("en".to_owned()),
@@ -582,20 +656,6 @@ fn resolve_channel_plan(
                 baseline,
                 source_only: false,
                 active_lang: Some(found.lang.clone()),
-            };
-        }
-    }
-
-    if is_chinese_tag(preferred_lang) {
-        if let Some(first) = packs.first() {
-            return ChannelLoadPlan {
-                primary: Some(SubtitlePackSource {
-                    path: first.path.clone(),
-                    translated_col: first.translated_col,
-                }),
-                baseline,
-                source_only: false,
-                active_lang: Some(first.lang.clone()),
             };
         }
     }
@@ -617,7 +677,7 @@ fn resolve_active_language(available: &[String], preferred: &str) -> String {
             return found.clone();
         }
     }
-    if !is_chinese_tag(preferred) && available.iter().any(|l| l.eq_ignore_ascii_case("en")) {
+    if available.iter().any(|l| l.eq_ignore_ascii_case("en")) {
         return "en".to_owned();
     }
     available
@@ -626,6 +686,23 @@ fn resolve_active_language(available: &[String], preferred: &str) -> String {
         .or_else(|| available.first())
         .cloned()
         .unwrap_or_else(|| preferred.to_owned())
+}
+
+fn collect_available_languages(channels: &[Vec<DiscoveredPack>]) -> Vec<String> {
+    let mut langs = BTreeSet::new();
+    let mut has_src_baseline = false;
+    for packs in channels {
+        for pack in packs {
+            if pack.has_non_empty_src {
+                has_src_baseline = true;
+            }
+            langs.insert(pack.lang.clone());
+        }
+    }
+    if has_src_baseline {
+        langs.insert("en".to_owned());
+    }
+    langs.into_iter().collect()
 }
 
 /// Check the subtitle schema and sample a cue without creating a missing file.
@@ -640,20 +717,11 @@ pub fn usable_police_cues(path: &Path) -> bool {
 
 /// Return only languages backed by a readable subtitle table with at least one cue.
 pub fn discover_languages(db_root: &Path) -> Vec<String> {
-    let mut langs = BTreeSet::new();
-    let mut has_src_baseline = false;
-    for spec in CHANNELS {
-        for pack in scan_channel_packs(db_root, spec, None) {
-            if !has_src_baseline && has_non_empty_src(&pack.path) {
-                has_src_baseline = true;
-            }
-            langs.insert(pack.lang);
-        }
-    }
-    if has_src_baseline {
-        langs.insert("en".to_owned());
-    }
-    langs.into_iter().collect()
+    let scanned: Vec<Vec<DiscoveredPack>> = CHANNELS
+        .iter()
+        .map(|&spec| scan_channel_packs(db_root, spec, None))
+        .collect();
+    collect_available_languages(&scanned)
 }
 
 #[inline]

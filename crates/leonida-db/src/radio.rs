@@ -7,6 +7,9 @@ use std::path::Path;
 
 pub mod recordings;
 
+const MIN_UNIQUE_DUR_SEC: f32 = 25.0;
+const MAX_UNIQUE_DUR_SEC: f32 = 10_800.0;
+
 #[derive(Debug, Clone)]
 pub struct RadioTrack {
     pub n: i64,
@@ -36,6 +39,7 @@ pub struct RadioIndex {
     pub station_by_wave_hash: FxHashMap<u32, String>,
     /// Long radio segments (>=25s) whose 50ms-quantized raw duration is unique (`None` = collision).
     pub by_unique_dur_bucket: FxHashMap<u32, Option<usize>>,
+    pub recording_warnings: Vec<String>,
 }
 
 impl RadioIndex {
@@ -51,7 +55,7 @@ impl RadioIndex {
             return Ok(Self::default());
         }
 
-        let (mut cues_by_audio, cue_count) = crate::load_cues_from_plan(plan, sanitize_db_speaker)?;
+        let (mut cues_by_audio, _) = crate::load_cues_from_plan(plan, sanitize_db_speaker)?;
 
         let conn = Connection::open_with_flags(&tracks_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut stmt = conn.prepare_cached(
@@ -59,10 +63,7 @@ impl RadioIndex {
         )?;
         let mut rows = stmt.query([])?;
 
-        let mut index = Self {
-            cue_count,
-            ..Default::default()
-        };
+        let mut index = Self::default();
 
         while let Some(row) = rows.next()? {
             let n: i64 = row.get(0)?;
@@ -174,7 +175,7 @@ impl RadioIndex {
             }
 
             let raw_sec = raw_dur_est.unwrap_or_else(|| (duration_sec - 0.04).max(0.0));
-            if (25.0..7200.0).contains(&raw_sec) {
+            if (MIN_UNIQUE_DUR_SEC..MAX_UNIQUE_DUR_SEC).contains(&raw_sec) {
                 let bucket = (raw_sec * 20.0).round() as u32;
                 index
                     .by_unique_dur_bucket
@@ -185,6 +186,7 @@ impl RadioIndex {
 
             index.by_audio_id.entry(id.clone()).or_insert(idx);
             let cues = cues_by_audio.remove(&id).unwrap_or_default();
+            index.cue_count += cues.len();
 
             index.tracks.push(RadioTrack {
                 n,
@@ -198,7 +200,10 @@ impl RadioIndex {
             });
         }
 
-        index.by_recording = recordings::load(radio_dir, &conn, &index).unwrap_or_default();
+        if let Some(loaded) = recordings::load(radio_dir, &conn, &index) {
+            index.by_recording = loaded.entries;
+            index.recording_warnings = loaded.warnings;
+        }
         Ok(index)
     }
 
@@ -277,14 +282,26 @@ impl RadioIndex {
 
     /// Fallback lookup for unique long radio programs (>=25s) by 50ms-quantized raw duration.
     pub fn get_by_unique_duration_sec(&self, dur_sec: f32) -> Option<(usize, &RadioTrack)> {
-        if !(25.0..7200.0).contains(&dur_sec) {
+        if !(MIN_UNIQUE_DUR_SEC..MAX_UNIQUE_DUR_SEC).contains(&dur_sec) {
             return None;
         }
         let b = (dur_sec * 20.0).round() as u32;
-        if let Some(Some(i)) = self.by_unique_dur_bucket.get(&b) {
-            return Some((*i, &self.tracks[*i]));
+        let idx = match self.by_unique_dur_bucket.get(&b) {
+            Some(Some(i)) => *i,
+            _ => return None,
+        };
+        let has_neighbor_conflict = [b.checked_sub(1), b.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .any(|adj| match self.by_unique_dur_bucket.get(&adj) {
+                Some(Some(other)) => *other != idx,
+                Some(None) => true,
+                None => false,
+            });
+        if has_neighbor_conflict {
+            return None;
         }
-        None
+        Some((idx, &self.tracks[idx]))
     }
 }
 

@@ -508,3 +508,112 @@ fn police_track_is_dispatch_recognizes_multilingual_speakers() {
         assert!(track.is_dispatch(), "speaker {speaker} should be dispatch");
     }
 }
+
+#[test]
+fn chinese_preference_without_chinese_pack_falls_back_to_english_sdh() {
+    let dir = TempDir::new("zh_fallback");
+    create_tracks_db(
+        &dir.path().join("music/tracks.sqlite"),
+        &[("m1", "Neon Nights", 180.0, "{}")],
+    );
+    create_cue_db(
+        &dir.path().join("languages/de/music.sqlite"),
+        "zh",
+        Some("music"),
+        &[(
+            "m1",
+            1.0,
+            5.0,
+            "Driving through the neon lights",
+            "Durch das Neonlicht",
+            None,
+        )],
+        None,
+    );
+
+    let db = SubtitleDatabase::open(dir.path(), "zh-Hans").unwrap();
+    assert_eq!(db.stats.active_language, "en");
+    assert_eq!(
+        db.stats.channel_languages.get("music").map(String::as_str),
+        Some("en")
+    );
+    assert_eq!(db.stats.channel_source_only.get("music"), Some(&true));
+    let m = db.music.get_by_track_id("m1").unwrap().1;
+    assert_eq!(m.cues[0].source, "Driving through the neon lights");
+    assert!(m.cues[0].translated.is_empty());
+}
+
+#[test]
+fn community_police_pack_without_subtitle_sources_uses_baseline_sources() {
+    let dir = TempDir::new("police_nosrc");
+    seed_baseline_db(dir.path());
+
+    // Community police_unified.sqlite omits subtitle_sources table completely
+    create_cue_db(
+        &dir.path().join("languages/fr/police_unified.sqlite"),
+        "target",
+        Some("police_unified"),
+        &[(
+            "audio_1_00000010",
+            0.0,
+            3.0,
+            "Suspect heading north.",
+            "Le suspect se dirige vers le nord.",
+            Some("Centrale"),
+        )],
+        None,
+    );
+
+    let db = SubtitleDatabase::open(dir.path(), "fr").unwrap();
+    assert_eq!(
+        db.stats.channel_languages.get("police").map(String::as_str),
+        Some("fr")
+    );
+    let p1 = db.police.resolve_dispatch(0x0000_0010, None).unwrap();
+    assert_eq!(p1.cues[0].translated, "Le suspect se dirige vers le nord.");
+    // Second source comes from baseline
+    let p2 = db.police.resolve_dispatch(0x0000_0020, None).unwrap();
+    assert_eq!(p2.cues[0].source, "Units respond code three.");
+    assert!(p2.cues[0].translated.is_empty());
+}
+
+#[test]
+fn incomplete_community_pack_backfills_missing_src_and_cues_and_counts_accurately() {
+    let dir = TempDir::new("backfill_partial");
+    create_tracks_db(
+        &dir.path().join("music/tracks.sqlite"),
+        &[("m1", "Song", 120.0, "{}")],
+    );
+    create_cue_db(
+        &dir.path().join("music/subtitles.zh-Hans.sqlite"),
+        "zh",
+        None,
+        &[
+            ("m1", 1.0, 4.0, "First line", "第一句", None),
+            ("m1", 5.0, 8.0, "Second line", "第二句", None),
+            ("orphan_track", 0.0, 2.0, "Orphan", "孤儿", None),
+        ],
+        None,
+    );
+    // Community pack translates only cue 1 and leaves src empty, plus has an orphan cue
+    create_cue_db(
+        &dir.path().join("languages/es/music.sqlite"),
+        "target",
+        Some("music"),
+        &[
+            ("m1", 1.0, 4.0, "", "Primera línea", None),
+            ("orphan_es", 0.0, 2.0, "Orphan ES", "Huérfano", None),
+        ],
+        None,
+    );
+
+    let db = SubtitleDatabase::open(dir.path(), "es").unwrap();
+    let m1 = db.music.get_by_track_id("m1").unwrap().1;
+    assert_eq!(m1.cues.len(), 2);
+    assert_eq!(m1.cues[0].source, "First line");
+    assert_eq!(m1.cues[0].translated, "Primera línea");
+    assert_eq!(m1.cues[1].source, "Second line");
+    assert!(m1.cues[1].translated.is_empty());
+    // cue_count only counts cues belonging to valid tracks in tracks.sqlite (2, excluding orphans)
+    assert_eq!(db.music.cue_count, 2);
+}

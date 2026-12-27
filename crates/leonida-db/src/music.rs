@@ -3,7 +3,58 @@ use leonida_core::{LyricsLine, LyricsPanelState, SubtitleCue};
 use rusqlite::{Connection, OpenFlags};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
+use std::hash::Hash;
 use std::path::Path;
+
+const COLLISION: usize = usize::MAX;
+
+fn index_unique<K: Eq + Hash>(index: &mut FxHashMap<K, usize>, key: K, id: usize) {
+    let current = index.entry(key).or_insert(id);
+    if *current != id {
+        *current = COLLISION;
+    }
+}
+
+fn parse_artist_value(val: &Value) -> String {
+    if let Some(s) = val.as_str() {
+        return s.trim().to_owned();
+    }
+    if let Some(arr) = val.as_array() {
+        let joined: Vec<&str> = arr
+            .iter()
+            .filter_map(|item| {
+                item.as_str()
+                    .or_else(|| item.get("name").and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !joined.is_empty() {
+            return joined.join(", ");
+        }
+    }
+    String::new()
+}
+
+fn extract_artists(v: &Value) -> String {
+    let gr = v.get("game_recording");
+    for candidate in [
+        v.get("artist"),
+        v.get("artists"),
+        gr.and_then(|g| g.get("artists")),
+        gr.and_then(|g| g.get("artist")),
+        v.get("display_artist"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let parsed = parse_artist_value(candidate);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    String::new()
+}
 
 #[derive(Debug, Clone)]
 pub struct MusicTrack {
@@ -43,7 +94,7 @@ impl MusicIndex {
             return Ok(Self::default());
         }
 
-        let (mut cues_by_audio, cue_count) = crate::load_cues_from_plan(plan, |s| s)?;
+        let (mut cues_by_audio, _) = crate::load_cues_from_plan(plan, |s| s)?;
 
         let conn = Connection::open_with_flags(&tracks_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut stmt = conn.prepare_cached(
@@ -51,10 +102,7 @@ impl MusicIndex {
         )?;
         let mut rows = stmt.query([])?;
 
-        let mut index = Self {
-            cue_count,
-            ..Default::default()
-        };
+        let mut index = Self::default();
 
         while let Some(row) = rows.next()? {
             let n: i64 = row.get(0)?;
@@ -85,9 +133,7 @@ impl MusicIndex {
                     {
                         title = t.to_string();
                     }
-                    if let Some(a) = v.get("artist").and_then(|x| x.as_str()) {
-                        artists = a.to_string();
-                    }
+                    artists = extract_artists(&v);
                     if let Some(gr) = v.get("game_recording") {
                         if let Some(dur_ms) = gr.get("duration_ms").and_then(|x| x.as_u64()) {
                             if dur_ms > 1000 && dur_ms < u32::MAX as u64 {
@@ -113,15 +159,6 @@ impl MusicIndex {
                         {
                             sound_hash = Some(sh);
                         }
-                        if artists.is_empty() {
-                            if let Some(arr) = gr.get("artists").and_then(|x| x.as_array()) {
-                                let joined: Vec<&str> =
-                                    arr.iter().filter_map(|x| x.as_str()).collect();
-                                if !joined.is_empty() {
-                                    artists = joined.join(", ");
-                                }
-                            }
-                        }
                         if let Some(streams) = gr.get("streams").and_then(|x| x.as_array()) {
                             for pair in streams {
                                 if let Some(arr) = pair.as_array() {
@@ -132,11 +169,12 @@ impl MusicIndex {
                                             if let (Some(bk), Some(sid)) =
                                                 (crate::parse_bank_key(b), crate::parse_hex_u32(st))
                                             {
-                                                index
-                                                    .by_bank_stream
-                                                    .entry((bk, sid))
-                                                    .or_insert(idx);
-                                                index.by_stream_id.entry(sid).or_insert(idx);
+                                                index_unique(
+                                                    &mut index.by_bank_stream,
+                                                    (bk, sid),
+                                                    idx,
+                                                );
+                                                index_unique(&mut index.by_stream_id, sid, idx);
                                             }
                                         }
                                     }
@@ -165,11 +203,12 @@ impl MusicIndex {
                                     )
                                 };
                                 if let Some(wh_val) = wh {
-                                    index.by_wave_hash.entry(wh_val).or_insert(idx);
-                                    index
-                                        .by_stream_id
-                                        .entry(wh_val & 0x1FFF_FFFF)
-                                        .or_insert(idx);
+                                    index_unique(&mut index.by_wave_hash, wh_val, idx);
+                                    index_unique(
+                                        &mut index.by_stream_id,
+                                        wh_val & 0x1FFF_FFFF,
+                                        idx,
+                                    );
                                 }
                                 if let (Some(ch), Some(wh_val)) = (c, wh) {
                                     index.by_container_wave.entry((ch, wh_val)).or_insert(idx);
@@ -183,13 +222,13 @@ impl MusicIndex {
                                     .and_then(|x| x.as_str())
                                     .and_then(crate::parse_hex_u32)
                                 {
-                                    index.by_stream_id.entry(st).or_insert(idx);
+                                    index_unique(&mut index.by_stream_id, st, idx);
                                     if let Some(b) = a
                                         .get("bank")
                                         .and_then(|x| x.as_str())
                                         .and_then(crate::parse_bank_key)
                                     {
-                                        index.by_bank_stream.entry((b, st)).or_insert(idx);
+                                        index_unique(&mut index.by_bank_stream, (b, st), idx);
                                     }
                                 }
                             }
@@ -207,6 +246,7 @@ impl MusicIndex {
             index.by_track_id.entry(id.clone()).or_insert(idx);
 
             let cues = cues_by_audio.remove(&id).unwrap_or_default();
+            index.cue_count += cues.len();
             index.tracks.push(MusicTrack {
                 n,
                 id,
@@ -216,6 +256,10 @@ impl MusicIndex {
                 cues,
             });
         }
+
+        index.by_bank_stream.retain(|_, i| *i != COLLISION);
+        index.by_wave_hash.retain(|_, i| *i != COLLISION);
+        index.by_stream_id.retain(|_, i| *i != COLLISION);
 
         Ok(index)
     }
@@ -255,12 +299,28 @@ impl MusicIndex {
 
     /// Match a streaming track by exact (or ±1 ms) `game_recording.duration_ms` when unique across the catalog.
     pub fn get_by_unique_duration_ms(&self, dur_ms: u32) -> Option<(usize, &MusicTrack)> {
-        for cand in [dur_ms, dur_ms.saturating_sub(1), dur_ms.saturating_add(1)] {
-            if let Some(Some(i)) = self.by_unique_duration_ms.get(&cand) {
-                return Some((*i, &self.tracks[*i]));
+        let prev = dur_ms
+            .checked_sub(1)
+            .and_then(|k| self.by_unique_duration_ms.get(&k));
+        let next = dur_ms
+            .checked_add(1)
+            .and_then(|k| self.by_unique_duration_ms.get(&k));
+        if let Some(exact) = self.by_unique_duration_ms.get(&dur_ms) {
+            let idx = (*exact)?;
+            let conflict = |adj: Option<&Option<usize>>| match adj {
+                Some(Some(other)) => *other != idx,
+                Some(None) => true,
+                None => false,
+            };
+            if conflict(prev) || conflict(next) {
+                return None;
             }
+            return Some((idx, &self.tracks[idx]));
         }
-        None
+        match (prev, next) {
+            (Some(Some(idx)), None) | (None, Some(Some(idx))) => Some((*idx, &self.tracks[*idx])),
+            _ => None,
+        }
     }
 
     /// Fast O(1) multi-key u32 match across recording hash, sound hash, wave hash, and stream id.

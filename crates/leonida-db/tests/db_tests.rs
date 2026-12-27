@@ -39,13 +39,9 @@ fn radio_recordings_are_optional_and_must_match_the_whole_database_revision() {
     assert_eq!(index.recording(101).unwrap().2.id, "first");
     assert_eq!(index.recording(102).unwrap().2.id, "second");
     assert!(index.lookup_any_u32(101).is_none());
+    // Whole-file rejection: wrong revision, truncated JSON, oversized file
     for bad in [
         valid.replace("fixture", "old"),
-        valid.replace("second", "unknown"),
-        valid.replace("second", "first"),
-        valid.replace("102", "101"),
-        valid.replace("102", "0"),
-        valid.replace("60000", "62000"),
         valid[..valid.len() - 1].into(),
         format!("{valid}{}", " ".repeat(1024 * 1024)),
     ] {
@@ -54,6 +50,111 @@ fn radio_recordings_are_optional_and_must_match_the_whole_database_revision() {
         assert!(db.by_recording.is_empty());
         assert!(db.get_by_audio_id("second").is_some());
     }
+
+    // Per-entry conflicts skip the bad entry and record diagnostics without discarding valid ones
+    for bad_second in [
+        valid.replace("second", "unknown"),
+        valid.replace("102", "0"),
+        valid.replace(
+            r#"{"entry_hash":102,"duration_ms":60000"#,
+            r#"{"entry_hash":102,"duration_ms":62000"#,
+        ),
+    ] {
+        fs::write(&path, bad_second).unwrap();
+        let db = load();
+        assert_eq!(db.recording(101).unwrap().2.id, "first");
+        assert!(db.recording(102).is_none());
+        assert!(!db.recording_warnings.is_empty());
+    }
+
+    // Shared audio_id across distinct entry_hash values is allowed (cross-station shared clips)
+    fs::write(&path, valid.replace("second", "first")).unwrap();
+    let shared = load();
+    assert_eq!(shared.recording(101).unwrap().2.id, "first");
+    assert_eq!(shared.recording(102).unwrap().2.id, "first");
+
+    // Colliding entry_hash pointing to different tracks drops only the colliding hash
+    fs::write(&path, valid.replace("102", "101")).unwrap();
+    let collided = load();
+    assert!(collided.recording(101).is_none());
+    assert!(!collided.recording_warnings.is_empty());
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn music_artist_parsing_unique_duration_ambiguity_and_key_collisions() {
+    let dir = temp_db_root("music_edge");
+    fs::create_dir_all(dir.join("music")).unwrap();
+    let c = Connection::open(dir.join("music/tracks.sqlite")).unwrap();
+    c.execute_batch(
+        r#"CREATE TABLE tracks (n INTEGER, id TEXT, title TEXT, duration REAL, info TEXT);
+        INSERT INTO tracks VALUES
+            (1, 'm1', 'Song 1', 180.0, '{"artists":[{"name":"  Alpha  "},{"name":""},{"name":"Beta"}],"game_recording":{"duration_ms":180000,"streams":[["100","00000001"]],"waves":[{"wave_hash":"00000010"}]}}'),
+            (2, 'm2', 'Song 2', 180.001, '{"game_recording":{"artist":" Gamma ","duration_ms":180001,"streams":[["100","00000001"]],"waves":[{"wave_hash":"00000010"}]}}'),
+            (3, 'm3', 'Song 3', 200.0, '{"display_artist":" Delta ","game_recording":{"duration_ms":200000,"streams":[["200","00000002"]],"waves":[{"wave_hash":"00000020"}]}}'),
+            (4, 'm4', 'Song 4', 250.0, '{"artists":[" ","Echo"],"game_recording":{"duration_ms":250000}}'),
+            (5, 'm5', 'Song 5', 250.002, '{"artist":"Foxtrot","game_recording":{"duration_ms":250002}}');"#,
+    )
+    .unwrap();
+    drop(c);
+
+    let idx = leonida_db::MusicIndex::load(&dir.join("music"), "zh-Hans").unwrap();
+    assert_eq!(idx.get_by_track_id("m1").unwrap().1.artists, "Alpha, Beta");
+    assert_eq!(idx.get_by_track_id("m2").unwrap().1.artists, "Gamma");
+    assert_eq!(idx.get_by_track_id("m3").unwrap().1.artists, "Delta");
+    assert_eq!(idx.get_by_track_id("m4").unwrap().1.artists, "Echo");
+
+    // Adjacent 1ms durations (180000 vs 180001) must be treated as ambiguous
+    assert!(idx.get_by_unique_duration_ms(180000).is_none());
+    assert!(idx.get_by_unique_duration_ms(180001).is_none());
+    // Midpoint between 250000 and 250002 is ambiguous (±1ms hits both)
+    assert!(idx.get_by_unique_duration_ms(250001).is_none());
+    // Unique isolated duration matches exact and ±1ms
+    assert_eq!(idx.get_by_unique_duration_ms(200000).unwrap().1.id, "m3");
+    assert_eq!(idx.get_by_unique_duration_ms(199999).unwrap().1.id, "m3");
+    assert_eq!(idx.get_by_unique_duration_ms(200001).unwrap().1.id, "m3");
+
+    // Colliding bank+stream, stream_id, wave_hash are evicted; unique ones remain
+    assert!(idx.get_by_bank_stream("100", 0x0000_0001).is_none());
+    assert!(idx.lookup_any_u32(0x0000_0001).is_none());
+    assert!(idx.lookup_any_u32(0x0000_0010).is_none());
+    assert_eq!(
+        idx.get_by_bank_stream("200", 0x0000_0002).unwrap().1.id,
+        "m3"
+    );
+    assert_eq!(idx.lookup_any_u32(0x0000_0020).unwrap().2.id, "m3");
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn radio_unique_duration_supports_three_hours_and_guards_bucket_neighbors() {
+    let dir = temp_db_root("radio_dur");
+    let c = Connection::open(dir.join("tracks.sqlite")).unwrap();
+    c.execute_batch(
+        r#"CREATE TABLE tracks (n INTEGER, id TEXT, title TEXT, duration REAL, info TEXT);
+        INSERT INTO tracks VALUES
+            (1, 'long_show', 'Long Show', 9000.04, NULL),
+            (2, 'over_limit', 'Over Limit', 11000.04, NULL),
+            (3, 'near_a', 'Near A', 100.04, NULL),
+            (4, 'near_b', 'Near B', 100.09, NULL);"#,
+    )
+    .unwrap();
+    drop(c);
+
+    let idx = leonida_db::RadioIndex::load(&dir, "zh-Hans").unwrap();
+    // 2.5h (9000s) is within 3h (10800s)
+    assert_eq!(
+        idx.get_by_unique_duration_sec(9000.0).unwrap().1.id,
+        "long_show"
+    );
+    // > 3h is rejected
+    assert!(idx.get_by_unique_duration_sec(11000.0).is_none());
+    // Neighboring 50ms buckets (100.00s and 100.05s) guard against boundary ambiguity
+    assert!(idx.get_by_unique_duration_sec(100.0).is_none());
+    assert!(idx.get_by_unique_duration_sec(100.05).is_none());
+
     fs::remove_dir_all(dir).unwrap();
 }
 

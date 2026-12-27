@@ -1,5 +1,5 @@
 use super::localize::localized_value;
-use leonida_core::i18n::{Locale, Message};
+use leonida_core::i18n::Locale;
 use leonida_core::ClothingSnapshot;
 use serde_json::Value;
 
@@ -91,7 +91,7 @@ impl<'a> VerifiedReport<'a> {
         event["native_rule_name"].as_str()
     }
 
-    pub(super) fn suspected_incident(self, locale: Locale) -> Option<String> {
+    pub(super) fn suspected_incident_crime(self) -> Option<(String, String)> {
         if self.rule()? != "dispatch: receiving new reports - could be our suspect" {
             return None;
         }
@@ -100,21 +100,16 @@ impl<'a> VerifiedReport<'a> {
             .iter()
             .filter(|p| p["slot_name"] == "a crime");
         let crime = crimes.next()?;
-        let name = if locale.is_chinese() {
-            text_field(crime, "value_zh").to_owned()
-        } else {
-            localized_value(locale, crime, "value_en", &["value", "value_key"])
-        };
-        if crimes.next().is_some()
-            || crime["value_basis"] != "verified_original_grammar_expansion"
-            || name.is_empty()
+        if crimes.next().is_some() || crime["value_basis"] != "verified_original_grammar_expansion"
         {
             return None;
         }
-        Some(format!(
-            "{} · {name}",
-            locale.text(Message::PoliceSuspectedLink)
-        ))
+        let zh = text_field(crime, "value_zh").to_owned();
+        let en = localized_value(Locale::En, crime, "value_en", &["value", "value_key"]);
+        if zh.is_empty() && en.is_empty() {
+            return None;
+        }
+        Some((zh, en))
     }
 }
 

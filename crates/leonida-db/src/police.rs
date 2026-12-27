@@ -4,6 +4,7 @@ use leonida_core::SubtitleCue;
 use rusqlite::{Connection, OpenFlags};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -84,6 +85,48 @@ const DURATION_MATCH_TOLERANCE_MS: u32 = 150;
 const SAMPLE_ROUNDING_MS: u32 = 1;
 const SOURCE_CACHE_CAP: usize = 256;
 
+const META_QUERIES: [&str; 3] = [
+    "SELECT metadata_json FROM audio_metadata WHERE asset_id = ?1 LIMIT 1",
+    "SELECT ui_annotation FROM police_metadata WHERE audio_id = ?1 LIMIT 1",
+    "SELECT ui_annotation FROM metadata WHERE audio_id = ?1 LIMIT 1",
+];
+
+#[derive(Default)]
+struct SourceCache {
+    entries: FxHashMap<String, (u64, Option<PoliceTrack>)>,
+    clock: u64,
+}
+
+impl SourceCache {
+    fn get(&mut self, key: &str) -> Option<Option<PoliceTrack>> {
+        let entry = self.entries.get_mut(key)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.0 = self.clock;
+        Some(entry.1.clone())
+    }
+
+    fn insert(&mut self, key: String, val: Option<PoliceTrack>) {
+        self.clock = self.clock.wrapping_add(1);
+        if !self.entries.contains_key(&key) && self.entries.len() >= SOURCE_CACHE_CAP {
+            let evict_count = SOURCE_CACHE_CAP / 2;
+            let mut stamps: Vec<u64> = self.entries.values().map(|(ts, _)| *ts).collect();
+            stamps.sort_unstable();
+            if let Some(&cutoff) = stamps.get(evict_count.saturating_sub(1)) {
+                let mut removed = 0usize;
+                self.entries.retain(|_, (ts, _)| {
+                    if *ts <= cutoff && removed < evict_count {
+                        removed += 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
+        self.entries.insert(key, (self.clock, val));
+    }
+}
+
 #[derive(Default)]
 pub struct PoliceIndex {
     pub loaded: bool,
@@ -104,7 +147,8 @@ pub struct PoliceIndex {
     source_only: bool,
     baseline_conn: Option<Mutex<Connection>>,
     meta_conn: Option<Mutex<Connection>>,
-    source_cache: Mutex<FxHashMap<String, Option<PoliceTrack>>>,
+    meta_sql: Option<&'static str>,
+    source_cache: Mutex<SourceCache>,
 }
 
 impl std::fmt::Debug for PoliceIndex {
@@ -213,10 +257,17 @@ impl PoliceIndex {
                         index_variant_durations(base, &mut alternate_sources)?;
                     }
 
-                    let meta_conn = if meta_path.is_file() {
-                        open_ro(&meta_path).ok().map(Mutex::new)
+                    let (meta_conn, meta_sql) = if meta_path.is_file() {
+                        match open_ro(&meta_path) {
+                            Ok(conn) => {
+                                let sql =
+                                    META_QUERIES.into_iter().find(|q| conn.prepare(q).is_ok());
+                                (Some(Mutex::new(conn)), sql)
+                            }
+                            Err(_) => (None, None),
+                        }
                     } else {
-                        None
+                        (None, None)
                     };
 
                     return Ok(Self {
@@ -230,6 +281,7 @@ impl PoliceIndex {
                         source_only: plan.source_only,
                         baseline_conn: baseline_conn.map(Mutex::new),
                         meta_conn,
+                        meta_sql,
                         ..Default::default()
                     });
                 }
@@ -532,9 +584,9 @@ impl PoliceIndex {
     }
 
     fn load_source(&self, audio_id: String) -> Option<PoliceTrack> {
-        if let Ok(cache) = self.source_cache.lock() {
+        if let Ok(mut cache) = self.source_cache.lock() {
             if let Some(cached) = cache.get(&audio_id) {
-                return cached.clone();
+                return cached;
             }
         }
         let mut cues = Vec::new();
@@ -561,11 +613,9 @@ impl PoliceIndex {
         }
 
         let mut ui_annotation = None;
-        if let Some(ref meta_mtx) = self.meta_conn {
+        if let (Some(ref meta_mtx), Some(sql)) = (&self.meta_conn, self.meta_sql) {
             if let Ok(conn) = meta_mtx.lock() {
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "SELECT metadata_json FROM audio_metadata WHERE asset_id = ?1 LIMIT 1",
-                ) {
+                if let Ok(mut stmt) = conn.prepare_cached(sql) {
                     if let Ok(mj) = stmt.query_row([&audio_id], |r| r.get::<_, String>(0)) {
                         ui_annotation = Some(mj);
                     }
@@ -586,9 +636,6 @@ impl PoliceIndex {
             })
         };
         if let Ok(mut cache) = self.source_cache.lock() {
-            if cache.len() >= SOURCE_CACHE_CAP {
-                cache.clear();
-            }
             cache.insert(audio_id, result.clone());
         }
         result
@@ -627,13 +674,19 @@ fn query_cues_for_audio(
     cues: &mut Vec<SubtitleCue>,
     max_end: &mut f32,
 ) {
-    let sql = if source_only {
-        "SELECT a, b, COALESCE(src, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a"
-            .to_owned()
-    } else {
-        format!(
-            "SELECT a, b, COALESCE(src, ''), COALESCE({col}, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a"
-        )
+    let sql: Cow<'static, str> = match (source_only, col) {
+        (true, _) => Cow::Borrowed(
+            "SELECT a, b, COALESCE(src, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a",
+        ),
+        (false, "zh") => Cow::Borrowed(
+            "SELECT a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a",
+        ),
+        (false, "target") => Cow::Borrowed(
+            "SELECT a, b, COALESCE(src, ''), COALESCE(target, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a",
+        ),
+        (false, other) => Cow::Owned(format!(
+            "SELECT a, b, COALESCE(src, ''), COALESCE({other}, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a"
+        )),
     };
     if let Ok(mut stmt) = conn.prepare_cached(&sql) {
         if let Ok(mut rows) = stmt.query([audio_id]) {
@@ -983,5 +1036,62 @@ mod tests {
             .resolve_ped_fallback(&npc, 0, [0, 0], 0x0000_0020, Some(1200))
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_cache_evicts_oldest_half_instead_of_clearing_all() {
+        let mut cache = SourceCache::default();
+        for i in 0..SOURCE_CACHE_CAP {
+            cache.insert(format!("audio_{i}"), None);
+        }
+        // Touch audio_0 so it becomes the most recently used entry
+        assert!(cache.get("audio_0").is_some());
+        // Inserting one more triggers half eviction
+        cache.insert("audio_new".into(), None);
+        assert_eq!(cache.entries.len(), SOURCE_CACHE_CAP / 2 + 1);
+        assert!(cache.entries.contains_key("audio_0"));
+        assert!(cache.entries.contains_key("audio_new"));
+        assert!(!cache.entries.contains_key("audio_1"));
+    }
+
+    #[test]
+    fn load_source_supports_police_metadata_and_metadata_table_fallbacks() {
+        for (table, col) in [
+            ("police_metadata", "ui_annotation"),
+            ("metadata", "ui_annotation"),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "leonida_police_meta_fallback_{table}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            {
+                let sub = Connection::open(dir.join("unified.subtitles.zh-Hans.sqlite")).unwrap();
+                sub.execute_batch(
+                    "CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
+                     CREATE TABLE subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);
+                     INSERT INTO subtitle_sources VALUES ('audio_1_00000010');
+                     INSERT INTO subtitle_cue VALUES ('audio_1_00000010', 0.0, 2.0, 'Copy', '收到', 'dispatch');",
+                )
+                .unwrap();
+                let meta = Connection::open(dir.join("police-metadata.sqlite")).unwrap();
+                meta.execute_batch(&format!(
+                    "CREATE TABLE {table}(audio_id TEXT PRIMARY KEY, {col} TEXT);
+                     INSERT INTO {table} VALUES ('audio_1_00000010', '{{\"location\":\"Pier\"}}');"
+                ))
+                .unwrap();
+            }
+            let police = PoliceIndex::load(&dir, "zh-Hans").unwrap();
+            let hit = police.resolve_dispatch(0x0000_0010, None).unwrap();
+            assert_eq!(
+                hit.ui_annotation.as_deref(),
+                Some("{\"location\":\"Pier\"}")
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
