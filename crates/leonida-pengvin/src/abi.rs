@@ -685,6 +685,14 @@ impl Overlay {
     pub fn canvas_destroy(&self, id: u32) {
         unsafe { (self.canvas_destroy)(self.ctx, id) };
     }
+
+    pub fn push_clip(&self, x: f32, y: f32, w: f32, h: f32) {
+        unsafe { (self.push_clip)(self.ctx, x, y, w, h) };
+    }
+
+    pub fn pop_clip(&self) {
+        unsafe { (self.pop_clip)(self.ctx) };
+    }
 }
 
 /// Safe handle wrapping a host-pinned `HostApi` pointer.

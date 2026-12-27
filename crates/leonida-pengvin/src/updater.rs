@@ -12,6 +12,9 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+const STARTUP_DELAY: Duration = Duration::from_secs(3);
+#[cfg(unix)]
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -27,12 +30,16 @@ pub enum UpdateOutcome {
 pub struct UpdaterTask {
     rx: Receiver<UpdateOutcome>,
     handle: Option<JoinHandle<()>>,
-    manual: bool,
+    manual: Arc<AtomicBool>,
 }
 
 impl UpdaterTask {
     pub fn is_manual(&self) -> bool {
-        self.manual
+        self.manual.load(Ordering::Acquire)
+    }
+
+    pub fn promote_to_manual(&self) {
+        self.manual.store(true, Ordering::Release);
     }
 
     pub fn try_recv(&self) -> Option<UpdateOutcome> {
@@ -81,7 +88,11 @@ pub fn resolve_mods_dir(plugin_dir: &Path) -> PathBuf {
     plugin_dir.to_path_buf()
 }
 
-pub fn find_updater_binary(plugin_dir: &Path, mods_dir: &Path) -> Option<PathBuf> {
+pub fn find_updater_binary(
+    plugin_dir: &Path,
+    mods_dir: &Path,
+    allow_path: bool,
+) -> Option<PathBuf> {
     let candidates = [
         plugin_dir.join("leonidasub-pack"),
         mods_dir.join("leonidasub-pack"),
@@ -102,11 +113,13 @@ pub fn find_updater_binary(plugin_dir: &Path, mods_dir: &Path) -> Option<PathBuf
         }
     }
 
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("leonidasub-pack");
-            if candidate.is_file() {
-                return Some(candidate);
+    if allow_path {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join("leonidasub-pack");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -122,16 +135,31 @@ pub fn spawn_update(
     stop_flag: Arc<AtomicBool>,
 ) -> UpdaterTask {
     let (tx, rx) = mpsc::channel();
+    let manual_flag = Arc::new(AtomicBool::new(manual));
+    let manual_bg = Arc::clone(&manual_flag);
     let handle = thread::spawn(move || {
+        if !manual_bg.load(Ordering::Acquire) {
+            let delay_until = Instant::now() + STARTUP_DELAY;
+            while Instant::now() < delay_until {
+                if stop_flag.load(Ordering::Acquire) {
+                    return;
+                }
+                if manual_bg.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+        }
         if stop_flag.load(Ordering::Acquire) {
             return;
         }
-        let Some(bin) = find_updater_binary(&plugin_dir, &mods_dir) else {
+        let is_manual = manual_bg.load(Ordering::Acquire);
+        let Some(bin) = find_updater_binary(&plugin_dir, &mods_dir, is_manual) else {
             let _ = tx.send(UpdateOutcome::Unavailable);
             return;
         };
 
-        let outcome = run_update_command(&bin, &mods_dir, mode, manual, &stop_flag);
+        let outcome = run_update_command(&bin, &mods_dir, mode, is_manual, &stop_flag);
         if !stop_flag.load(Ordering::Acquire) {
             let _ = tx.send(outcome);
         }
@@ -140,8 +168,40 @@ pub fn spawn_update(
     UpdaterTask {
         rx,
         handle: Some(handle),
-        manual,
+        manual: manual_flag,
     }
+}
+
+#[cfg(unix)]
+fn send_sigterm(pid: u32) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGTERM: i32 = 15;
+    if let Ok(pid) = i32::try_from(pid) {
+        if pid > 0 {
+            unsafe {
+                let _ = kill(pid, SIGTERM);
+            }
+        }
+    }
+}
+
+fn terminate_gracefully(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        send_sigterm(child.id());
+
+        let grace_until = Instant::now() + SHUTDOWN_GRACE;
+        while Instant::now() < grace_until {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) => thread::sleep(POLL_INTERVAL),
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn run_update_command(
@@ -164,7 +224,7 @@ fn run_update_command(
     cmd.arg("--json")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -178,26 +238,36 @@ fn run_update_command(
             buf
         })
     });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let join_readers = |out: Option<JoinHandle<Vec<u8>>>, err: Option<JoinHandle<Vec<u8>>>| {
+        if let Some(h) = out {
+            let _ = h.join();
+        }
+        if let Some(h) = err {
+            let _ = h.join();
+        }
+    };
 
     let deadline = Instant::now() + UPDATE_TIMEOUT;
     let status = loop {
         if stop_flag.load(Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(h) = stdout_reader {
-                let _ = h.join();
-            }
+            terminate_gracefully(&mut child);
+            join_readers(stdout_reader, stderr_reader);
             return UpdateOutcome::Failed("shutdown".to_owned());
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(h) = stdout_reader {
-                        let _ = h.join();
-                    }
+                    terminate_gracefully(&mut child);
+                    join_readers(stdout_reader, stderr_reader);
                     return UpdateOutcome::Failed("timeout".to_owned());
                 }
                 thread::sleep(POLL_INTERVAL);
@@ -205,9 +275,7 @@ fn run_update_command(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                if let Some(h) = stdout_reader {
-                    let _ = h.join();
-                }
+                join_readers(stdout_reader, stderr_reader);
                 return UpdateOutcome::Failed(e.to_string());
             }
         }
@@ -216,7 +284,17 @@ fn run_update_command(
     let stdout_bytes = stdout_reader
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
+    let stderr_bytes = stderr_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     let stdout = String::from_utf8_lossy(&stdout_bytes);
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        let stderr_trimmed = stderr.trim();
+        if !stderr_trimmed.is_empty() {
+            return UpdateOutcome::Failed(stderr_trimmed.to_owned());
+        }
+    }
     parse_update_json(&stdout, status.success())
 }
 
@@ -284,6 +362,31 @@ mod tests {
         assert!(!old_file.exists());
         assert!(keep_file.exists());
         assert!(old_dir.is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_promotion_and_path_lookup_boundary() {
+        let dir =
+            std::env::temp_dir().join(format!("leonidasub_pengvin_upd_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let stop = Arc::new(AtomicBool::new(true));
+        let task = spawn_update(
+            dir.clone(),
+            dir.clone(),
+            AutoUpdateMode::Auto,
+            false,
+            Arc::clone(&stop),
+        );
+        assert!(!task.is_manual());
+        task.promote_to_manual();
+        assert!(task.is_manual());
+        task.join();
+
+        let local_bin = dir.join("leonidasub-pack");
+        fs::write(&local_bin, b"").unwrap();
+        assert_eq!(find_updater_binary(&dir, &dir, false), Some(local_bin));
         let _ = fs::remove_dir_all(&dir);
     }
 }

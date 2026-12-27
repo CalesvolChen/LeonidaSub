@@ -100,9 +100,12 @@ impl RuntimeHost for PengvinHost {
             return None;
         }
         let raw = self.handle.raw();
+        if !(raw.natives.on_script_thread)() {
+            return None;
+        }
         let mut rax = 0u64;
         let mut signal = 0u32;
         let ok = (raw.memory.call_win64)(func_va, args.as_ptr(), args.len(), &mut rax, &mut signal);
-        ok.then_some(rax)
+        (ok && signal == 0).then_some(rax)
     }
 }

@@ -288,8 +288,13 @@ static atomic_int g_db_ready_initial = 0;
 static atomic_int g_db_ready_ru = 0;
 static atomic_int g_updater_failed = 0;
 static atomic_uint g_canvas_next = 1;
+static atomic_size_t g_canvas_created = 0;
+static atomic_size_t g_canvas_destroyed = 0;
 static atomic_size_t g_canvas_draws = 0;
 static atomic_size_t g_nonzero_pixels = 0;
+static atomic_int g_clip_depth = 0;
+static atomic_int g_clip_underflow = 0;
+static atomic_size_t g_circle_calls = 0;
 
 static ActionId g_next_action_id = 1;
 static ActionId g_preview_action_id = 0;
@@ -445,10 +450,19 @@ static void ov_measure(size_t c, Utf8 t, float s, float *w, float *h) {
 static int32_t ov_image(size_t c, Utf8 p, float x, float y, float w, float h, float r, float g, float b, float a) {
     (void)c; (void)p; (void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b; (void)a; return 1;
 }
-static void ov_push_clip(size_t c, float x, float y, float w, float h) { (void)c; (void)x; (void)y; (void)w; (void)h; }
-static void ov_pop_clip(size_t c) { (void)c; }
+static void ov_push_clip(size_t c, float x, float y, float w, float h) {
+    (void)c; (void)x; (void)y; (void)w; (void)h;
+    atomic_fetch_add(&g_clip_depth, 1);
+}
+static void ov_pop_clip(size_t c) {
+    (void)c;
+    if (atomic_fetch_sub(&g_clip_depth, 1) <= 0) {
+        atomic_store(&g_clip_underflow, 1);
+    }
+}
 static uint32_t ov_canvas_create(size_t c, uint32_t w, uint32_t h) {
     (void)c; (void)w; (void)h;
+    atomic_fetch_add(&g_canvas_created, 1);
     return atomic_fetch_add(&g_canvas_next, 1);
 }
 static int32_t ov_canvas_update(size_t c, uint32_t id, const uint8_t *rgba, size_t len, uint32_t stride) {
@@ -467,7 +481,10 @@ static int32_t ov_canvas_draw(size_t c, uint32_t id, float x, float y, float w, 
     atomic_fetch_add(&g_canvas_draws, 1);
     return 1;
 }
-static void ov_canvas_destroy(size_t c, uint32_t id) { (void)c; (void)id; }
+static void ov_canvas_destroy(size_t c, uint32_t id) {
+    (void)c; (void)id;
+    atomic_fetch_add(&g_canvas_destroyed, 1);
+}
 static int32_t ov_img_rel(size_t c, Utf8 p) { (void)c; (void)p; return 1; }
 static int32_t ov_img_load_mem(size_t c, uint64_t k, const uint8_t *d, size_t l, uint32_t *w, uint32_t *h) {
     (void)c; (void)k; (void)d; (void)l; (void)w; (void)h; return 1;
@@ -481,6 +498,7 @@ static int32_t ov_canvas_update_rect(size_t c, uint32_t id, uint32_t x, uint32_t
 }
 static void ov_circle(size_t c, float x, float y, float r, float cr, float cg, float cb, float ca, float th) {
     (void)c; (void)x; (void)y; (void)r; (void)cr; (void)cg; (void)cb; (void)ca; (void)th;
+    atomic_fetch_add(&g_circle_calls, 1);
 }
 static void ov_triangle(size_t c, float x0, float y0, float x1, float y1, float x2, float y2, float cr, float cg, float cb, float ca) {
     (void)c; (void)x0; (void)y0; (void)x1; (void)y1; (void)x2; (void)y2; (void)cr; (void)cg; (void)cb; (void)ca;
@@ -693,6 +711,41 @@ int main(int argc, char **argv) {
         return 17;
     }
 
+    // Verify 1280x800 Steam Deck viewport + Russian multilingual rasterization + clip balance.
+    // Preview is already active from the toggle after Escape exit above.
+    size_t pixels_before_deck = atomic_load(&g_nonzero_pixels);
+    size_t circles_before_deck = atomic_load(&g_circle_calls);
+    ov.width = 1280.0f;
+    ov.height = 800.0f;
+    pointer_x = 640.0f;
+    pointer_y = 400.0f;
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    cbs.overlay(cbs.user, &ov);
+    size_t pixels_after_deck = atomic_load(&g_nonzero_pixels);
+    size_t circles_after_deck = atomic_load(&g_circle_calls);
+    if (pixels_after_deck <= pixels_before_deck || circles_after_deck <= circles_before_deck) {
+        fprintf(stderr, "1280x800 multilingual/cursor check failed (px=%zu->%zu, circles=%zu->%zu)\n",
+                pixels_before_deck, pixels_after_deck, circles_before_deck, circles_after_deck);
+        return 25;
+    }
+    if (atomic_load(&g_clip_depth) != 0 || atomic_load(&g_clip_underflow) != 0) {
+        fprintf(stderr, "unbalanced overlay clip stack (depth=%d, underflow=%d)\n",
+                atomic_load(&g_clip_depth), atomic_load(&g_clip_underflow));
+        return 26;
+    }
+    // Exit preview and render an empty frame to verify zero canvas leaks.
+    g_preview_action_cb(g_preview_action_user, g_preview_action_id);
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    cbs.overlay(cbs.user, &ov);
+    size_t created = atomic_load(&g_canvas_created);
+    size_t destroyed = atomic_load(&g_canvas_destroyed);
+    if (created == 0 || created != destroyed) {
+        fprintf(stderr, "canvas leak detected (created=%zu, destroyed=%zu)\n", created, destroyed);
+        return 27;
+    }
+    ov.width = 1920.0f;
+    ov.height = 1080.0f;
+
     FILE *rf = fopen(ready_file, "wb");
     if (!rf) {
         fprintf(stderr, "failed to create ready_file\n");
@@ -722,7 +775,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "dlclose failed: %s\n", dlerror());
         return 21;
     }
-    printf("HOST_OK draws=%zu pixels=%zu ru_index=%d\n", draws, pixels, g_ru_index);
+    printf("HOST_OK draws=%zu pixels=%zu ru_index=%d canvases=%zu/%zu\n",
+           draws, pixels, g_ru_index, atomic_load(&g_canvas_created), atomic_load(&g_canvas_destroyed));
     return 0;
 }
 """
@@ -879,6 +933,15 @@ def verify_glibc(archive: Path, root: Path) -> None:
     if not readelf:
         raise RuntimeError("GNU readelf (binutils) is required to check Linux runtime compatibility")
     limit = ".".join(map(str, MAX_GLIBC))
+    allowed_needed = {
+        "libc.so.6",
+        "libm.so.6",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "librt.so.1",
+        "libgcc_s.so.1",
+        "ld-linux-x86-64.so.2",
+    }
     failures = []
     with tarfile.open(archive, "r:gz") as package:
         for name in ("leonidasub-pack", "leonidasub-setup", PENGVIN_SO):
@@ -896,6 +959,8 @@ def verify_glibc(archive: Path, root: Path) -> None:
             )
             if result.returncode != 0:
                 raise RuntimeError(f"readelf failed for {name}: {result.stderr.strip()}")
+            if "GLIBC_PRIVATE" in result.stdout:
+                failures.append(f"{name} references forbidden GLIBC_PRIVATE symbols")
             # Weak imports can still carry mandatory GLIBC version requirements.
             versions = re.findall(r"\bName:\s+GLIBC_(\d+(?:\.\d+)+)\b", result.stdout)
             if not versions:
@@ -908,6 +973,24 @@ def verify_glibc(archive: Path, root: Path) -> None:
                 failures.append(f"{name} requires GLIBC_{version}{detail}, maximum is GLIBC_{limit}")
             else:
                 print(f"[PASS] {name}: GLIBC_{version} <= GLIBC_{limit}", flush=True)
+
+            dyn_res = subprocess.run(
+                [readelf, "--wide", "--dynamic", str(binary)],
+                env={**os.environ, "LC_ALL": "C"},
+                capture_output=True,
+                text=True,
+            )
+            if dyn_res.returncode != 0:
+                raise RuntimeError(f"readelf --dynamic failed for {name}: {dyn_res.stderr.strip()}")
+            needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn_res.stdout)
+            unexpected = [lib for lib in needed if lib not in allowed_needed]
+            if unexpected:
+                failures.append(f"{name} has unexpected DT_NEEDED libraries: {', '.join(unexpected)}")
+            else:
+                print(
+                    f"[PASS] {name}: DT_NEEDED ({', '.join(needed)}) clean, no GLIBC_PRIVATE",
+                    flush=True,
+                )
     if failures:
         raise RuntimeError("\n".join(failures))
 

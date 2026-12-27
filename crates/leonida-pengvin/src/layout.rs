@@ -45,7 +45,7 @@ impl Editor {
         }
         let (mut x, mut y) = (0.0, 0.0);
         if !unsafe { (input.pointer_pos)(&mut x, &mut y) } {
-            self.release(host, false);
+            self.release(host, panel_open);
             return (None, Edit::Idle);
         }
         (input.block_title)(input.ctx, BLOCK_MOUSE);
@@ -89,9 +89,87 @@ pub(super) fn draw(overlay: &Overlay, cfg: &LeonidaConfig) {
         );
     }
     if cfg.radio.display != ChannelDisplayMode::Off {
-        frame(RadioViewport::new(w, h, scale, &cfg.radio));
+        frame(RadioViewport::new_for_dialogue(
+            w,
+            h,
+            scale,
+            &cfg.radio,
+            cfg.npc.native_subtitle_size,
+            0,
+        ));
     }
     if cfg.police.display != ChannelDisplayMode::Off && cfg.police.show_caption {
         frame(Bounds::dispatch(w, h, scale, cfg));
+    }
+}
+
+pub(super) fn draw_cursor(overlay: &Overlay, nx: f32, ny: f32) {
+    let scale = (overlay.width / 1920.0)
+        .min(overlay.height / 1080.0)
+        .max(0.75);
+    let x = nx * overlay.width;
+    let y = ny * overlay.height;
+    let dark = [16.0 / 255.0, 25.0 / 255.0, 34.0 / 255.0, 0.96];
+    let bright = [1.0, 1.0, 1.0, 1.0];
+    overlay.circle(x, y, 8.0 * scale, dark, 4.5 * scale);
+    overlay.circle(x, y, 8.0 * scale, bright, 2.0 * scale);
+    overlay.circle(x, y, 3.5 * scale, dark, 0.0);
+    overlay.circle(x, y, 2.0 * scale, bright, 0.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hud::test_overlay::{make_mock_overlay, MockOverlayState};
+    use leonida_core::snapshot::NativeSubtitleSize;
+    use parking_lot::Mutex;
+
+    #[test]
+    fn radio_preview_frame_aligns_with_large_native_subtitle_size() {
+        static OUTLINES: Mutex<Vec<(f32, f32, f32, f32)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn capture_outline(
+            _: usize,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) {
+            OUTLINES.lock().push((x, y, w, h));
+        }
+
+        let state = MockOverlayState::default();
+        let mut overlay = make_mock_overlay(&state);
+        overlay.outline = capture_outline;
+
+        let mut cfg = LeonidaConfig::default();
+        cfg.music.display = ChannelDisplayMode::Off;
+        cfg.police.display = ChannelDisplayMode::Off;
+        cfg.radio.display = ChannelDisplayMode::Bilingual;
+        cfg.npc.native_subtitle_size = NativeSubtitleSize::Large;
+
+        OUTLINES.lock().clear();
+        draw(&overlay, &cfg);
+
+        let expected = RadioViewport::new_for_dialogue(
+            overlay.width,
+            overlay.height,
+            cfg.render.ui_scale,
+            &cfg.radio,
+            cfg.npc.native_subtitle_size,
+            0,
+        );
+        let outlines = OUTLINES.lock();
+        assert_eq!(outlines.len(), 1);
+        let (x, y, w, h) = outlines[0];
+        assert!((x - expected.left).abs() < 0.01);
+        assert!((y - expected.top).abs() < 0.01);
+        assert!((w - (expected.right - expected.left)).abs() < 0.01);
+        assert!((h - (expected.bottom - expected.top)).abs() < 0.01);
     }
 }

@@ -1,13 +1,26 @@
 //! Pure-Rust multilingual text shaping and straight-RGBA8 outline/shadow rasterizer.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use cosmic_text::{
+    fontdb::{Database, Source},
     Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
 };
+use leonida_core::i18n::Locale;
 
-const MAX_FALLBACK_FONT_BYTES: u64 = 45 * 1024 * 1024;
+const MAX_FALLBACK_FONT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_SCAN_DEPTH: usize = 8;
+const MAX_SCAN_FILES: usize = 2048;
+const HOST_RUNTIME_FONT_DIRS: &[&str] = &[
+    "/run/host/fonts",
+    "/run/host/usr/share/fonts",
+    "/run/host/local-fonts",
+    "/usr/share/steam/fonts",
+    "/usr/share/fonts",
+    "/usr/local/share/fonts",
+];
 const WINDOWS_CORE_FONTS: &[(&str, &str)] = &[
     ("msyh.ttc", "Microsoft YaHei"),
     ("msjh.ttc", "Microsoft JhengHei"),
@@ -76,6 +89,7 @@ pub struct RasterBitmap {
 }
 
 pub struct TextRasterizer {
+    locale: String,
     font_system: FontSystem,
     swash_cache: SwashCache,
 }
@@ -88,12 +102,36 @@ impl Default for TextRasterizer {
 
 impl TextRasterizer {
     pub fn new() -> Self {
-        let mut font_system = FontSystem::new();
-        load_fallback_fonts(&mut font_system);
+        Self::with_locale("en")
+    }
+
+    pub fn with_locale(language: &str) -> Self {
+        let locale = map_language_to_bcp47(language).to_owned();
+        let mut db = Database::new();
+        db.load_system_fonts();
+        load_fallback_fonts(&mut db);
+        let font_system = FontSystem::new_with_locale_and_db(locale.clone(), db);
         Self {
+            locale,
             font_system,
             swash_cache: SwashCache::new(),
         }
+    }
+
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    pub fn set_locale(&mut self, language: &str) -> bool {
+        let target = map_language_to_bcp47(language);
+        if self.locale == target {
+            return false;
+        }
+        let db = std::mem::replace(self.font_system.db_mut(), Database::new());
+        self.font_system = FontSystem::new_with_locale_and_db(target.to_owned(), db);
+        self.swash_cache = SwashCache::new();
+        self.locale = target.to_owned();
+        true
     }
 
     pub fn rasterize_lines(
@@ -110,9 +148,7 @@ impl TextRasterizer {
         let pad_x = outline.radius_px.max(0) + outline.shadow_dx.abs() + 2;
         let pad_y = outline.radius_px.max(0) + outline.shadow_dy.abs() + 2;
 
-        // First pass: shape each styled line and measure tight bounds.
         let mut buffers = Vec::with_capacity(lines.len());
-        let mut total_h: f32 = 0.0;
         let mut max_line_w: f32 = 0.0;
 
         for line in lines {
@@ -145,14 +181,10 @@ impl TextRasterizer {
             }
             buffer.shape_until_scroll(&mut self.font_system, false);
 
-            let mut run_count = 0usize;
             for run in buffer.layout_runs() {
-                run_count += 1;
                 max_line_w = max_line_w.max(run.line_w);
             }
-            let block_h = (run_count.max(1) as f32) * line_height;
-            buffers.push((buffer, line.color, total_h, line.align));
-            total_h += block_h;
+            buffers.push((buffer, line.color, line_height, line.align));
         }
 
         if buffers.is_empty() {
@@ -160,17 +192,26 @@ impl TextRasterizer {
         }
 
         let content_w = max_line_w.ceil().clamp(1.0, max_w) as i32;
-        let content_h = total_h.ceil().max(1.0) as i32;
-        let width = (content_w + pad_x * 2).clamp(1, 4096) as usize;
-        let height = (content_h + pad_y * 2).clamp(1, 4096) as usize;
 
-        // Re-set buffer width to tight content_w when centered/right aligned so alignment fits tightly.
-        let mut fg = vec![0u8; width * height * 4];
-        for (mut buffer, color, y_offset, align) in buffers {
+        let mut total_h: f32 = 0.0;
+        let mut positioned = Vec::with_capacity(buffers.len());
+        for (mut buffer, color, line_height, align) in buffers {
             if align != TextAlign::Left {
                 buffer.set_size(&mut self.font_system, Some(content_w as f32), None);
                 buffer.shape_until_scroll(&mut self.font_system, false);
             }
+            let run_count = buffer.layout_runs().count().max(1);
+            let block_h = (run_count as f32) * line_height;
+            positioned.push((buffer, color, total_h));
+            total_h += block_h;
+        }
+
+        let content_h = total_h.ceil().max(1.0) as i32;
+        let width = (content_w + pad_x * 2).clamp(1, 4096) as usize;
+        let height = (content_h + pad_y * 2).clamp(1, 4096) as usize;
+
+        let mut fg = vec![0u8; width * height * 4];
+        for (buffer, color, y_offset) in positioned {
             let base_y = pad_y + y_offset.round() as i32;
             let default_color = Color::rgba(color[0], color[1], color[2], color[3]);
             buffer.draw(
@@ -292,62 +333,302 @@ impl TextRasterizer {
     }
 }
 
-fn load_fallback_fonts(font_system: &mut FontSystem) {
+pub fn map_language_to_bcp47(language: &str) -> &'static str {
+    match Locale::resolve(language, "en") {
+        Locale::ZhHans => "zh-CN",
+        Locale::ZhHant => "zh-TW",
+        Locale::Ja => "ja-JP",
+        Locale::Ko => "ko-KR",
+        Locale::Ru => "ru-RU",
+        Locale::Th => "th-TH",
+        Locale::Fr => "fr-FR",
+        Locale::De => "de-DE",
+        Locale::It => "it-IT",
+        Locale::Pl => "pl-PL",
+        Locale::PtBr => "pt-BR",
+        Locale::Es => "es-ES",
+        Locale::Es419 => "es-419",
+        Locale::Tr => "tr-TR",
+        Locale::En => "en-US",
+    }
+}
+
+struct FontScanState {
+    visited_dirs: HashSet<PathBuf>,
+    loaded_files: HashSet<PathBuf>,
+    files_loaded: usize,
+}
+
+impl FontScanState {
+    fn from_db(db: &Database) -> Self {
+        let mut loaded_files = HashSet::new();
+        for face in db.faces() {
+            if let Source::File(path) = &face.source {
+                loaded_files.insert(path.clone());
+                if let Ok(canon) = fs::canonicalize(path) {
+                    loaded_files.insert(canon);
+                }
+            }
+        }
+        Self {
+            visited_dirs: HashSet::new(),
+            loaded_files,
+            files_loaded: 0,
+        }
+    }
+}
+
+fn load_fallback_fonts(db: &mut Database) {
+    let mut scan = FontScanState::from_db(db);
+
     if let Some(custom) = std::env::var_os("LEONIDASUB_FONT_PATH") {
         if !custom.is_empty() {
-            load_font_path(font_system, Path::new(&custom));
+            load_font_path(db, Path::new(&custom), &mut scan);
         }
     }
 
-    let mut steam_dirs: Vec<PathBuf> = Vec::with_capacity(3);
-    if let Some(home) = std::env::var_os("HOME") {
-        let home_path = Path::new(&home);
-        steam_dirs.push(home_path.join(".steam/root/fonts"));
-        steam_dirs.push(home_path.join(".local/share/Steam/fonts"));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let xdg_data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in HOST_RUNTIME_FONT_DIRS {
+        dirs.push(PathBuf::from(dir));
     }
-    steam_dirs.push(PathBuf::from("/usr/share/steam/fonts"));
-    for dir in steam_dirs {
-        load_font_dir_if_present(font_system, &dir);
+    if let Some(ref home_path) = home {
+        dirs.push(home_path.join(".steam/root/fonts"));
+        dirs.push(home_path.join(".local/share/Steam/fonts"));
+        dirs.push(home_path.join(".fonts"));
+    }
+    if let Some(ref data_dir) = xdg_data {
+        dirs.push(data_dir.join("fonts"));
+    }
+    dirs.extend(collect_fontconfig_dirs(
+        home.as_deref(),
+        xdg_config.as_deref(),
+        xdg_data.as_deref(),
+    ));
+
+    for dir in dirs {
+        load_font_dir_recursive(db, &dir, 0, &mut scan);
     }
 
     let win_fonts = Path::new("/mnt/c/Windows/Fonts");
     if win_fonts.is_dir() {
         for &(filename, family) in WINDOWS_CORE_FONTS {
-            if !db_has_family(font_system, family) {
-                load_font_file_if_reasonable(font_system, &win_fonts.join(filename));
+            if !db_has_family(db, family) {
+                load_font_file_if_reasonable(db, &win_fonts.join(filename), &mut scan);
             }
         }
     }
 }
 
-fn load_font_path(font_system: &mut FontSystem, path: &Path) {
-    if path.is_file() {
-        load_font_file_if_reasonable(font_system, path);
-    } else if path.is_dir() {
-        load_font_dir_if_present(font_system, path);
+fn collect_fontconfig_dirs(
+    home: Option<&Path>,
+    xdg_config: Option<&Path>,
+    xdg_data: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut conf_files = vec![
+        PathBuf::from("/etc/fonts/fonts.conf"),
+        PathBuf::from("/etc/fonts/local.conf"),
+    ];
+    if let Ok(entries) = fs::read_dir("/etc/fonts/conf.d") {
+        let mut conf_d: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("conf"))
+            .collect();
+        conf_d.sort();
+        conf_files.extend(conf_d);
     }
+    if let Some(cfg) = xdg_config {
+        conf_files.push(cfg.join("fontconfig/fonts.conf"));
+    }
+
+    let mut out = Vec::new();
+    for conf in conf_files {
+        let Ok(xml) = fs::read_to_string(&conf) else {
+            continue;
+        };
+        let conf_dir = conf.parent();
+        out.extend(parse_fontconfig_dir_tags(&xml, home, xdg_data, conf_dir));
+    }
+    out
 }
 
-fn load_font_dir_if_present(font_system: &mut FontSystem, dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if is_font_file(&path) {
-            load_font_file_if_reasonable(font_system, &path);
+fn parse_fontconfig_dir_tags(
+    xml: &str,
+    home: Option<&Path>,
+    xdg_data: Option<&Path>,
+    conf_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let cleaned = strip_xml_comments(xml);
+    let mut out = Vec::new();
+    let mut rest = cleaned.as_str();
+
+    while let Some(open_idx) = rest.find("<dir") {
+        let after_tag = &rest[open_idx + 4..];
+        let Some(first_ch) = after_tag.chars().next() else {
+            break;
+        };
+        if !matches!(first_ch, '>' | ' ' | '\t' | '\r' | '\n' | '/') {
+            rest = after_tag;
+            continue;
+        }
+        let Some(gt_idx) = after_tag.find('>') else {
+            break;
+        };
+        let attrs = &after_tag[..gt_idx];
+        let after_open = &after_tag[gt_idx + 1..];
+        if attrs.trim_end().ends_with('/') {
+            rest = after_open;
+            continue;
+        }
+        let Some(close_idx) = after_open.find("</dir>") else {
+            break;
+        };
+        let raw_path = after_open[..close_idx].trim();
+        rest = &after_open[close_idx + 6..];
+        if raw_path.is_empty() {
+            continue;
+        }
+        let prefix = extract_xml_attr(attrs, "prefix");
+        if let Some(resolved) =
+            resolve_fontconfig_dir(raw_path, prefix.as_deref(), home, xdg_data, conf_dir)
+        {
+            out.push(resolved);
+        }
+    }
+    out
+}
+
+fn strip_xml_comments(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_xml_attr(attrs: &str, name: &str) -> Option<String> {
+    let mut rest = attrs;
+    while let Some(idx) = rest.find(name) {
+        let before_ok = idx == 0
+            || rest[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_whitespace());
+        let after = &rest[idx + name.len()..];
+        if !before_ok {
+            rest = after;
+            continue;
+        }
+        let trimmed = after.trim_start();
+        let Some(after_eq) = trimmed.strip_prefix('=') else {
+            rest = after;
+            continue;
+        };
+        let val_start = after_eq.trim_start();
+        let quote = val_start.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            rest = after;
+            continue;
+        }
+        let inner = &val_start[1..];
+        let end = inner.find(quote)?;
+        return Some(inner[..end].to_owned());
+    }
+    None
+}
+
+fn resolve_fontconfig_dir(
+    raw: &str,
+    prefix: Option<&str>,
+    home: Option<&Path>,
+    xdg_data: Option<&Path>,
+    conf_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    match prefix {
+        Some("xdg") => xdg_data.map(|base| base.join(raw.trim_start_matches('/'))),
+        Some("home") => home.map(|base| base.join(raw.trim_start_matches('/'))),
+        Some("relative") => conf_dir.map(|base| base.join(raw)),
+        _ => {
+            if let Some(stripped) = raw.strip_prefix("~/") {
+                home.map(|h| h.join(stripped))
+            } else if raw == "~" {
+                home.map(Path::to_path_buf)
+            } else {
+                Some(PathBuf::from(raw))
+            }
         }
     }
 }
 
-fn load_font_file_if_reasonable(font_system: &mut FontSystem, path: &Path) {
+fn load_font_path(db: &mut Database, path: &Path, scan: &mut FontScanState) {
+    if path.is_file() {
+        load_font_file_if_reasonable(db, path, scan);
+    } else if path.is_dir() {
+        load_font_dir_recursive(db, path, 0, scan);
+    }
+}
+
+fn load_font_dir_recursive(db: &mut Database, dir: &Path, depth: usize, scan: &mut FontScanState) {
+    if depth > MAX_SCAN_DEPTH || scan.files_loaded >= MAX_SCAN_FILES {
+        return;
+    }
+    let Ok(canon) = fs::canonicalize(dir) else {
+        return;
+    };
+    if !scan.visited_dirs.insert(canon) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if scan.files_loaded >= MAX_SCAN_FILES {
+            return;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            load_font_dir_recursive(db, &path, depth + 1, scan);
+        } else if is_font_file(&path) {
+            load_font_file_if_reasonable(db, &path, scan);
+        }
+    }
+}
+
+fn load_font_file_if_reasonable(db: &mut Database, path: &Path, scan: &mut FontScanState) {
+    if scan.files_loaded >= MAX_SCAN_FILES {
+        return;
+    }
     let Ok(meta) = fs::metadata(path) else {
         return;
     };
-    if !meta.is_file() || meta.len() == 0 || meta.len() >= MAX_FALLBACK_FONT_BYTES {
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FALLBACK_FONT_BYTES {
         return;
     }
-    let _ = font_system.db_mut().load_font_file(path);
+    let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !scan.loaded_files.insert(key) {
+        return;
+    }
+    if db.load_font_file(path).is_ok() {
+        scan.files_loaded += 1;
+    }
 }
 
 fn is_font_file(path: &Path) -> bool {
@@ -361,8 +642,8 @@ fn is_font_file(path: &Path) -> bool {
         })
 }
 
-fn db_has_family(font_system: &FontSystem, family: &str) -> bool {
-    font_system.db().faces().any(|face| {
+fn db_has_family(db: &Database, family: &str) -> bool {
+    db.faces().any(|face| {
         face.families
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case(family))
@@ -399,26 +680,78 @@ mod tests {
 
     #[test]
     fn fallback_font_loader_ignores_missing_and_invalid_paths() {
-        let mut font_system = FontSystem::new();
-        let before = font_system.db().faces().count();
+        let mut db = Database::new();
+        let before = db.faces().count();
+        let mut scan = FontScanState::from_db(&db);
 
         load_font_path(
-            &mut font_system,
+            &mut db,
             Path::new("nonexistent-leonidasub-font-dir/missing.ttf"),
+            &mut scan,
         );
         load_font_file_if_reasonable(
-            &mut font_system,
+            &mut db,
             Path::new("nonexistent-leonidasub-font-dir/missing.ttc"),
+            &mut scan,
         );
-        load_font_dir_if_present(
-            &mut font_system,
+        load_font_dir_recursive(
+            &mut db,
             Path::new("nonexistent-leonidasub-font-dir"),
+            0,
+            &mut scan,
         );
 
-        assert_eq!(font_system.db().faces().count(), before);
+        assert_eq!(db.faces().count(), before);
         assert!(is_font_file(Path::new("font.TTF")));
         assert!(is_font_file(Path::new("font.ttc")));
         assert!(!is_font_file(Path::new("readme.txt")));
+    }
+
+    #[test]
+    fn fontconfig_dir_parser_handles_prefixes_tilde_and_comments() {
+        let xml = r#"
+            <fontconfig>
+                <!-- <dir>/ignored/commented</dir> -->
+                <dir>/usr/share/fonts</dir>
+                <dir prefix="xdg">fonts</dir>
+                <dir prefix='home'>.local/custom-fonts</dir>
+                <dir prefix="relative">extra</dir>
+                <dir>~/my-fonts</dir>
+                <dir/>
+                <dir>   </dir>
+            </fontconfig>
+        "#;
+        let home = Path::new("/home/deck");
+        let xdg = Path::new("/home/deck/.local/share");
+        let conf_dir = Path::new("/etc/fonts");
+        let dirs = parse_fontconfig_dir_tags(xml, Some(home), Some(xdg), Some(conf_dir));
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/usr/share/fonts"),
+                xdg.join("fonts"),
+                home.join(".local/custom-fonts"),
+                conf_dir.join("extra"),
+                home.join("my-fonts"),
+            ]
+        );
+    }
+
+    #[test]
+    fn locale_mapping_and_refresh_updates_font_system_locale() {
+        assert_eq!(map_language_to_bcp47("zh-Hans"), "zh-CN");
+        assert_eq!(map_language_to_bcp47("zh-Hant"), "zh-TW");
+        assert_eq!(map_language_to_bcp47("ja"), "ja-JP");
+        assert_eq!(map_language_to_bcp47("ko"), "ko-KR");
+        assert_eq!(map_language_to_bcp47("ru"), "ru-RU");
+        assert_eq!(map_language_to_bcp47("th"), "th-TH");
+        assert_eq!(map_language_to_bcp47("en"), "en-US");
+
+        let mut raster = TextRasterizer::with_locale("zh-Hans");
+        assert_eq!(raster.locale(), "zh-CN");
+        assert!(!raster.set_locale("zh-CN"));
+        assert!(raster.set_locale("zh-Hant"));
+        assert_eq!(raster.locale(), "zh-TW");
     }
 
     #[test]

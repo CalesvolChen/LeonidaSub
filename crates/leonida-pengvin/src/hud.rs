@@ -2,11 +2,11 @@
 
 use crate::abi::Overlay;
 use crate::raster::{OutlineStyle, StyledLine, TextAlign, TextRasterizer};
-use leonida_core::caption_layout::{solve_overhead_around, OverheadBoxInput, ScreenRect};
+use leonida_core::caption_layout::{solve_overhead_around_dialogue, OverheadBoxInput, ScreenRect};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor};
 use leonida_core::i18n::{Locale, Message};
 use leonida_core::panel::PanelView;
-use leonida_core::placement::{Bounds, LyricsViewport, RadioViewport};
+use leonida_core::placement::{Bounds, LyricsViewport};
 use leonida_core::snapshot::{
     HudSnapshot, LyricsPanelState, PoliceHudState, PoliceVisualState, RadioCaptionState,
 };
@@ -22,7 +22,15 @@ const SLOT_PANEL_HEADER: u64 = 6;
 const SLOT_PANEL_BODY: u64 = 7;
 const SLOT_PANEL_FOOTER: u64 = 8;
 const SLOT_LAYOUT_GUIDE: u64 = 9;
-const SLOT_OVERHEAD_BASE: u64 = 0x1000_0000;
+const SLOT_POLICE_CARD_BODY: u64 = 10;
+const SLOT_OVERHEAD_BASE: u64 = 1u64 << 63;
+
+#[derive(Default, Clone, Copy)]
+struct PoliceRects {
+    caption: Option<ScreenRect>,
+    card: Option<ScreenRect>,
+    banner: Option<ScreenRect>,
+}
 
 #[derive(Clone, Copy)]
 struct CanvasSlot {
@@ -226,21 +234,31 @@ impl PengvinHud {
         if overlay.width < 16.0 || overlay.height < 16.0 {
             return;
         }
+        if self.raster.set_locale(&cfg.general.language) {
+            self.cache.destroy_all(overlay);
+        }
         self.cache.begin_frame();
 
         if cfg.general.enabled {
             let scale = (overlay.height / 1080.0).clamp(0.6, 2.5) * cfg.render.ui_scale;
-            let radio = self.draw_radio(overlay, cfg, &snapshot.radio_caption, scale);
-            let dispatch =
-                if snapshot.police.visible && cfg.police.display != ChannelDisplayMode::Off {
-                    self.draw_police(overlay, cfg, &snapshot.police, scale)
-                } else {
-                    None
-                };
+            let radio = self.draw_radio(overlay, cfg, snapshot, &snapshot.radio_caption, scale);
             let lyrics = self.draw_lyrics(overlay, cfg, &snapshot.lyrics);
-            self.draw_overhead(overlay, cfg, snapshot, scale, &[radio, lyrics, dispatch]);
-            if snapshot.layout_cursor.is_some() && panel.is_none() {
+            let police = if snapshot.police.visible && cfg.police.display != ChannelDisplayMode::Off
+            {
+                self.draw_police(overlay, cfg, &snapshot.police, scale, lyrics)
+            } else {
+                PoliceRects::default()
+            };
+            self.draw_overhead(
+                overlay,
+                cfg,
+                snapshot,
+                scale,
+                &[radio, lyrics, police.caption, police.card, police.banner],
+            );
+            if let Some((nx, ny)) = snapshot.layout_cursor.filter(|_| panel.is_none()) {
                 crate::layout::draw(overlay, cfg);
+                crate::layout::draw_cursor(overlay, nx, ny);
                 let locale = Locale::resolve(&cfg.general.ui_language, "en");
                 self.draw_label(
                     overlay,
@@ -323,7 +341,7 @@ impl PengvinHud {
                 font_size,
                 TextAlign::Center,
             );
-            let key = SLOT_OVERHEAD_BASE ^ u64::from(cap.entity_id);
+            let key = SLOT_OVERHEAD_BASE | u64::from(cap.entity_id);
             let Some(slot) = self.prepare(overlay, key, &lines, max_w, None) else {
                 continue;
             };
@@ -338,12 +356,14 @@ impl PengvinHud {
             });
             captions.push((cap.entity_id, slot, alpha));
         }
-        for placed in solve_overhead_around(
+        for placed in solve_overhead_around_dialogue(
             &inputs,
             overlay.width,
             overlay.height,
             (10.0 * scale).max(4.0),
             reserved,
+            snapshot.native_subtitle_size,
+            snapshot.effective_dialogue_lines(),
         ) {
             if let Some((_, slot, alpha)) =
                 captions.iter().find(|(id, _, _)| *id == placed.entity_id)
@@ -357,6 +377,7 @@ impl PengvinHud {
         &mut self,
         overlay: &Overlay,
         cfg: &LeonidaConfig,
+        snapshot: &HudSnapshot,
         radio: &RadioCaptionState,
         scale: f32,
     ) -> Option<ScreenRect> {
@@ -372,11 +393,13 @@ impl PengvinHud {
             font_size,
             TextAlign::Center,
         );
-        let band = RadioViewport::new(
+        let band = Bounds::new_for_dialogue(
             overlay.width,
             overlay.height,
             cfg.render.ui_scale,
             &cfg.radio,
+            snapshot.native_subtitle_size,
+            snapshot.effective_dialogue_lines(),
         );
         self.draw_caption(overlay, SLOT_RADIO, &lines, band, alpha)
     }
@@ -409,8 +432,9 @@ impl PengvinHud {
         cfg: &LeonidaConfig,
         police: &PoliceHudState,
         scale: f32,
-    ) -> Option<ScreenRect> {
-        let mut caption = None;
+        lyrics: Option<ScreenRect>,
+    ) -> PoliceRects {
+        let mut rects = PoliceRects::default();
         if police.caption_visible && cfg.police.show_caption && police.caption_alpha > 0.01 {
             let font_size = (24.0 * scale).clamp(15.0, 52.0);
             let lines = build_bilingual_lines(
@@ -423,7 +447,7 @@ impl PengvinHud {
             if !lines.is_empty() {
                 let band =
                     Bounds::dispatch(overlay.width, overlay.height, cfg.render.ui_scale, cfg);
-                caption = self.draw_caption(
+                rects.caption = self.draw_caption(
                     overlay,
                     SLOT_POLICE_CAPTION,
                     &lines,
@@ -434,25 +458,58 @@ impl PengvinHud {
         }
 
         if cfg.police.show_status_card && police.card_alpha > 0.01 && police.has_dispatch_facts() {
-            let card_w = (340.0 * scale).clamp(240.0, 520.0);
-            let card_h = (160.0 * scale).clamp(110.0, 260.0);
-            let margin = 24.0 * scale;
-            let (cx, cy) = match cfg.police.anchor {
-                OverlayAnchor::TopRight => (overlay.width - card_w - margin, margin),
-                OverlayAnchor::BelowWanted => {
-                    (overlay.width - card_w - margin, margin + 72.0 * scale)
+            let margin = (24.0 * scale)
+                .min(overlay.width * 0.04)
+                .min(overlay.height * 0.04);
+            let max_card_w = (overlay.width - margin * 2.0).max(160.0);
+            let max_card_h = (overlay.height - margin * 2.0).max(96.0);
+            let card_w = (340.0 * scale).clamp(240.0, 520.0).min(max_card_w);
+            let card_h = (160.0 * scale).clamp(110.0, 260.0).min(max_card_h);
+
+            let card_rect_for = |anchor: OverlayAnchor| -> ScreenRect {
+                let (raw_x, raw_y) = match anchor {
+                    OverlayAnchor::TopRight => (overlay.width - card_w - margin, margin),
+                    OverlayAnchor::BelowWanted => {
+                        (overlay.width - card_w - margin, margin + 72.0 * scale)
+                    }
+                    OverlayAnchor::TopLeft => (margin, margin),
+                    OverlayAnchor::BottomLeft => (margin, overlay.height - card_h - margin),
+                    OverlayAnchor::AboveMinimap => {
+                        (margin, overlay.height - card_h - margin - 210.0 * scale)
+                    }
+                    OverlayAnchor::BottomRight => (
+                        overlay.width - card_w - margin,
+                        overlay.height - card_h - margin,
+                    ),
+                };
+                let max_x = (overlay.width - card_w - margin).max(margin);
+                let max_y = (overlay.height - card_h - margin).max(margin);
+                ScreenRect {
+                    x: raw_x.clamp(margin, max_x),
+                    y: raw_y.clamp(margin, max_y),
+                    w: card_w,
+                    h: card_h,
                 }
-                OverlayAnchor::TopLeft => (margin, margin),
-                OverlayAnchor::BottomLeft => (margin, overlay.height - card_h - margin),
-                OverlayAnchor::AboveMinimap => {
-                    (margin, overlay.height - card_h - margin - 210.0 * scale)
-                }
-                OverlayAnchor::BottomRight => (
-                    overlay.width - card_w - margin,
-                    overlay.height - card_h - margin,
-                ),
             };
+
+            let mut anchor = cfg.police.anchor;
+            if let Some(lr) = lyrics {
+                let lyrics_on_left = lr.x + lr.w * 0.5 < overlay.width * 0.5;
+                let anchor_on_left = matches!(
+                    anchor,
+                    OverlayAnchor::TopLeft
+                        | OverlayAnchor::BottomLeft
+                        | OverlayAnchor::AboveMinimap
+                );
+                if lyrics_on_left == anchor_on_left {
+                    anchor = flip_anchor_horizontal(anchor);
+                }
+            }
+            let card_rect = card_rect_for(anchor);
+            let (cx, cy) = (card_rect.x, card_rect.y);
             let alpha = police.card_alpha * cfg.render.opacity;
+            let header_h = (36.0 * scale).clamp(26.0, card_h * 0.34);
+
             overlay.rect(
                 cx,
                 cy,
@@ -477,92 +534,144 @@ impl PengvinHud {
                 PoliceVisualState::None => [0.60, 0.65, 0.72, alpha],
             };
             overlay.circle(
-                cx + 18.0 * scale,
-                cy + 20.0 * scale,
-                5.5 * scale,
+                cx + 16.0 * scale,
+                cy + header_h * 0.5,
+                (5.5 * scale).min(header_h * 0.24),
                 status_color,
                 0.0,
             );
             overlay.line(
                 cx + 12.0 * scale,
-                cy + 36.0 * scale,
+                cy + header_h,
                 cx + card_w - 12.0 * scale,
-                cy + 36.0 * scale,
+                cy + header_h,
                 [1.0, 1.0, 1.0, 0.14 * alpha],
                 1.0,
             );
 
-            let mut lines = Vec::new();
-            if !police.visual_headline.is_empty() {
-                lines.push(StyledLine {
+            let mut body_lines = Vec::new();
+            if let Some(loc) = &police.location_text {
+                if !loc.trim().is_empty() {
+                    body_lines.push(StyledLine {
+                        text: loc.clone(),
+                        font_size: 14.0 * scale,
+                        line_height: 20.0 * scale,
+                        color: [200, 220, 245, 255],
+                        bold: false,
+                        align: TextAlign::Left,
+                    });
+                }
+            }
+            if let Some(mob) = &police.mobility_text {
+                if !mob.trim().is_empty() {
+                    body_lines.push(StyledLine {
+                        text: mob.clone(),
+                        font_size: 14.0 * scale,
+                        line_height: 20.0 * scale,
+                        color: [220, 225, 235, 255],
+                        bold: false,
+                        align: TextAlign::Left,
+                    });
+                }
+            }
+
+            overlay.push_clip(
+                cx + 4.0,
+                cy + 4.0,
+                (card_w - 8.0).max(1.0),
+                (card_h - 8.0).max(1.0),
+            );
+            let has_headline = !police.visual_headline.trim().is_empty();
+            if has_headline {
+                let header_line = [StyledLine {
                     text: police.visual_headline.clone(),
                     font_size: 16.0 * scale,
                     line_height: 22.0 * scale,
                     color: [240, 245, 255, 255],
                     bold: true,
                     align: TextAlign::Left,
-                });
-            }
-            if let Some(loc) = &police.location_text {
-                lines.push(StyledLine {
-                    text: loc.clone(),
-                    font_size: 14.0 * scale,
-                    line_height: 20.0 * scale,
-                    color: [200, 220, 245, 255],
-                    bold: false,
-                    align: TextAlign::Left,
-                });
-            }
-            if let Some(mob) = &police.mobility_text {
-                lines.push(StyledLine {
-                    text: mob.clone(),
-                    font_size: 14.0 * scale,
-                    line_height: 20.0 * scale,
-                    color: [220, 225, 235, 255],
-                    bold: false,
-                    align: TextAlign::Left,
-                });
-            }
-            if !lines.is_empty() {
-                let text_w = card_w - 32.0 * scale;
-                let hash = hash_lines(&lines, text_w as u32);
-                self.cache.draw_text_block(
+                }];
+                let header_w = (card_w - 38.0 * scale).max(40.0);
+                let header_room = (header_h - 8.0 * scale).max(14.0);
+                if let Some(slot) = self.prepare(
                     overlay,
-                    &mut self.raster,
                     SLOT_POLICE_CARD,
-                    hash,
-                    &lines,
-                    text_w,
-                    OutlineStyle::default(),
-                    cx + 28.0 * scale,
-                    cy + 10.0 * scale,
-                    false,
-                    alpha,
-                );
+                    &header_line,
+                    header_w,
+                    Some(header_room),
+                ) {
+                    let (tw, th) = slot.fit(header_w, header_room);
+                    slot.draw(
+                        overlay,
+                        ScreenRect {
+                            x: cx + 28.0 * scale,
+                            y: cy + (header_h - th) * 0.5,
+                            w: tw,
+                            h: th,
+                        },
+                        alpha,
+                    );
+                }
             }
+            if !body_lines.is_empty() {
+                let body_slot_key = if has_headline {
+                    SLOT_POLICE_CARD_BODY
+                } else {
+                    SLOT_POLICE_CARD
+                };
+                let body_x = cx + 14.0 * scale;
+                let body_y = cy + header_h + 6.0 * scale;
+                let body_w = (card_w - 28.0 * scale).max(40.0);
+                let body_h = (card_h - header_h - 14.0 * scale).max(16.0);
+                if let Some(slot) =
+                    self.prepare(overlay, body_slot_key, &body_lines, body_w, Some(body_h))
+                {
+                    let (tw, th) = slot.fit(body_w, body_h);
+                    slot.draw(
+                        overlay,
+                        ScreenRect {
+                            x: body_x,
+                            y: body_y,
+                            w: tw,
+                            h: th,
+                        },
+                        alpha,
+                    );
+                }
+            }
+            overlay.pop_clip();
+            rects.card = Some(card_rect);
         }
 
         if cfg.police.show_major_event_banner
             && police.major_event.visible
             && police.major_event.alpha > 0.01
         {
-            let bw = (420.0 * scale).clamp(280.0, 680.0);
-            let bh = (54.0 * scale).clamp(40.0, 88.0);
+            let bw = (420.0 * scale)
+                .clamp(280.0, 680.0)
+                .min((overlay.width - 24.0).max(160.0));
+            let bh = (54.0 * scale)
+                .clamp(40.0, 88.0)
+                .min((overlay.height * 0.16).max(36.0));
             let bx = (overlay.width - bw) * 0.5;
-            let by = 28.0 * scale;
+            let by = (28.0 * scale).min((overlay.height - bh - 8.0).max(4.0));
             let alpha = police.major_event.alpha * cfg.render.opacity;
             overlay.rect(bx, by, bw, bh, [0.45, 0.08, 0.08, 0.85 * alpha], 8.0);
             overlay.outline(bx, by, bw, bh, [1.0, 0.35, 0.30, 0.80 * alpha], 8.0, 1.5);
+            let tri_h = (22.0 * scale).min(bh * 0.45);
+            let tri_top = by + (bh - tri_h) * 0.5;
+            let tri_cx = bx + 22.0 * scale;
+            let tri_half = (10.0 * scale).min(tri_h * 0.5);
             overlay.triangle(
-                bx + 22.0 * scale,
-                by + 14.0 * scale,
-                bx + 12.0 * scale,
-                by + 36.0 * scale,
-                bx + 32.0 * scale,
-                by + 36.0 * scale,
+                tri_cx,
+                tri_top,
+                tri_cx - tri_half,
+                tri_top + tri_h,
+                tri_cx + tri_half,
+                tri_top + tri_h,
                 [1.0, 0.82, 0.20, alpha],
             );
-            let lines = vec![StyledLine {
+            let lines = [StyledLine {
                 text: format!(
                     "{} · {}",
                     police.major_event.title, police.major_event.detail
@@ -573,22 +682,33 @@ impl PengvinHud {
                 bold: true,
                 align: TextAlign::Left,
             }];
-            let hash = hash_lines(&lines, (bw - 48.0 * scale) as u32);
-            self.cache.draw_text_block(
-                overlay,
-                &mut self.raster,
-                SLOT_POLICE_BANNER,
-                hash,
-                &lines,
-                bw - 48.0 * scale,
-                OutlineStyle::default(),
-                bx + 40.0 * scale,
-                by + 14.0 * scale,
-                false,
-                alpha,
-            );
+            let text_w = (bw - 48.0 * scale).max(60.0);
+            let text_h = (bh - 12.0 * scale).max(16.0);
+            overlay.push_clip(bx + 4.0, by + 4.0, (bw - 8.0).max(1.0), (bh - 8.0).max(1.0));
+            if let Some(slot) =
+                self.prepare(overlay, SLOT_POLICE_BANNER, &lines, text_w, Some(text_h))
+            {
+                let (tw, th) = slot.fit(text_w, text_h);
+                slot.draw(
+                    overlay,
+                    ScreenRect {
+                        x: bx + 40.0 * scale,
+                        y: by + (bh - th) * 0.5,
+                        w: tw,
+                        h: th,
+                    },
+                    alpha,
+                );
+            }
+            overlay.pop_clip();
+            rects.banner = Some(ScreenRect {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+            });
         }
-        caption
+        rects
     }
 
     fn draw_lyrics(
@@ -891,6 +1011,15 @@ impl PengvinHud {
     }
 }
 
+fn flip_anchor_horizontal(anchor: OverlayAnchor) -> OverlayAnchor {
+    match anchor {
+        OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => OverlayAnchor::TopLeft,
+        OverlayAnchor::TopLeft => OverlayAnchor::TopRight,
+        OverlayAnchor::BottomRight => OverlayAnchor::BottomLeft,
+        OverlayAnchor::BottomLeft | OverlayAnchor::AboveMinimap => OverlayAnchor::BottomRight,
+    }
+}
+
 fn build_bilingual_lines(
     translated: &str,
     source: &str,
@@ -1017,6 +1146,9 @@ pub(crate) mod test_overlay {
         pub draw_calls: AtomicU32,
         pub destroy_calls: AtomicU32,
         pub rect_calls: AtomicU32,
+        pub push_clip_calls: AtomicU32,
+        pub pop_clip_calls: AtomicU32,
+        pub circle_calls: AtomicU32,
         pub canvases: parking_lot::Mutex<Vec<(u32, ScreenRect)>>,
         pub panels: parking_lot::Mutex<Vec<ScreenRect>>,
     }
@@ -1097,8 +1229,16 @@ pub(crate) mod test_overlay {
         ) -> i32 {
             1
         }
-        unsafe extern "C" fn push_clip(_: usize, _: f32, _: f32, _: f32, _: f32) {}
-        unsafe extern "C" fn pop_clip(_: usize) {}
+        unsafe extern "C" fn push_clip(ctx: usize, _: f32, _: f32, _: f32, _: f32) {
+            (*(ctx as *const MockOverlayState))
+                .push_clip_calls
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe extern "C" fn pop_clip(ctx: usize) {
+            (*(ctx as *const MockOverlayState))
+                .pop_clip_calls
+                .fetch_add(1, Ordering::Relaxed);
+        }
         unsafe extern "C" fn canvas_create(ctx: usize, _: u32, _: u32) -> u32 {
             let st = &*(ctx as *const MockOverlayState);
             st.create_calls.fetch_add(1, Ordering::Relaxed);
@@ -1187,7 +1327,7 @@ pub(crate) mod test_overlay {
             1
         }
         unsafe extern "C" fn circle(
-            _: usize,
+            ctx: usize,
             _: f32,
             _: f32,
             _: f32,
@@ -1197,6 +1337,9 @@ pub(crate) mod test_overlay {
             _: f32,
             _: f32,
         ) {
+            (*(ctx as *const MockOverlayState))
+                .circle_calls
+                .fetch_add(1, Ordering::Relaxed);
         }
         unsafe extern "C" fn triangle(
             _: usize,
@@ -1345,12 +1488,21 @@ pub(crate) mod test_overlay {
             let dispatch = canvas(SLOT_POLICE_CAPTION);
             let lyrics = canvas(SLOT_LYRICS);
             let panel = state.panels.lock()[0];
+            let radio_band = Bounds::new_for_dialogue(
+                w,
+                h,
+                scale,
+                &cfg.radio,
+                snap.native_subtitle_size,
+                snap.effective_dialogue_lines(),
+            );
+            let dispatch_band = Bounds::dispatch(w, h, scale, &cfg);
             assert!(panel.y + panel.h <= h * 0.69 + 0.01);
             assert!(lyrics.y >= panel.y && lyrics.y + lyrics.h <= panel.y + panel.h);
-            assert!(radio.y >= h * 0.70 - 0.01 && radio.y + radio.h <= h * 0.78);
-            assert!(dispatch.y >= h * 1010.0 / 1080.0 && dispatch.y + dispatch.h <= h);
+            assert!(radio.y >= radio_band.top - 0.01 && radio.y + radio.h <= h * 0.78);
+            assert!(dispatch.y >= dispatch_band.top - 0.01 && dispatch.y + dispatch.h <= h);
             for cap in &snap.overhead_captions {
-                let rect = canvas(SLOT_OVERHEAD_BASE ^ u64::from(cap.entity_id));
+                let rect = canvas(SLOT_OVERHEAD_BASE | u64::from(cap.entity_id));
                 assert!(!rect.intersects(&radio, 0.0) && !rect.intersects(&panel, 0.0));
                 assert!(rect.y + rect.h <= h * 0.78);
             }
@@ -1450,5 +1602,126 @@ pub(crate) mod test_overlay {
         overlay.width = 0.0;
         overlay.height = 0.0;
         hud.render(&overlay, &cfg, &snap, Some(&panel));
+    }
+
+    #[test]
+    fn steam_deck_1280x800_police_card_banner_cursor_and_dialogue_avoidance() {
+        let mut hud = PengvinHud::new();
+        let mut snap = HudSnapshot::default();
+        leonida_probe::engine::fill_smoke_preview_snapshot(&mut snap, Default::default());
+        snap.native_dialogue_active = true;
+        snap.native_dialogue_lines = 3;
+        snap.layout_cursor = Some((0.5, 0.5));
+        snap.police.visual_headline =
+            "Visual Confirmed — High Speed Pursuit Across Vice Beach".into();
+        snap.police.location_text = Some("Ocean Drive & 14th Street Southbound".into());
+        snap.police.mobility_text = Some("Sports Coupe · Blue · High Speed".into());
+        snap.police.major_event.visible = true;
+        snap.police.major_event.alpha = 1.0;
+        snap.police.major_event.title = "HELICOPTER DEPLOYED".into();
+        snap.police.major_event.detail = "Air Unit 4 approaching from Vice Beach".into();
+
+        let mut cfg = LeonidaConfig::default();
+        cfg.render.ui_scale = 1.5;
+        cfg.police.anchor = OverlayAnchor::TopLeft;
+        cfg.music.offset_x = -0.8;
+
+        let state = MockOverlayState::default();
+        let mut overlay = make_mock_overlay(&state);
+        overlay.width = 1280.0;
+        overlay.height = 800.0;
+
+        hud.render(&overlay, &cfg, &snap, None);
+
+        assert_eq!(
+            state.push_clip_calls.load(Ordering::Relaxed),
+            state.pop_clip_calls.load(Ordering::Relaxed)
+        );
+        assert!(state.push_clip_calls.load(Ordering::Relaxed) >= 2);
+        assert!(state.circle_calls.load(Ordering::Relaxed) >= 5);
+
+        let draws = state.canvases.lock();
+        let radio = draws
+            .iter()
+            .find(|(id, _)| *id == hud.cache.slots[&SLOT_RADIO].canvas_id)
+            .unwrap()
+            .1;
+        let dialogue_limit = leonida_core::caption_layout::dialogue_top_for_lines(
+            800.0,
+            snap.native_subtitle_size,
+            snap.effective_dialogue_lines(),
+        );
+        assert!(radio.y + radio.h <= dialogue_limit + 0.5);
+
+        let card_header = draws
+            .iter()
+            .find(|(id, _)| *id == hud.cache.slots[&SLOT_POLICE_CARD].canvas_id)
+            .unwrap()
+            .1;
+        let card_body = draws
+            .iter()
+            .find(|(id, _)| *id == hud.cache.slots[&SLOT_POLICE_CARD_BODY].canvas_id)
+            .unwrap()
+            .1;
+        assert!(card_header.y + card_header.h < card_body.y);
+        assert!(
+            card_header.x > 640.0,
+            "police card should flip right when lyrics is on left"
+        );
+    }
+
+    #[test]
+    fn inactive_native_dialogue_does_not_lift_radio_or_overhead() {
+        let cfg = LeonidaConfig::default();
+        let make_snap = |active: bool, lines: u8| {
+            let mut snap = HudSnapshot {
+                native_dialogue_active: active,
+                native_dialogue_lines: lines,
+                ..Default::default()
+            };
+            snap.radio_caption.visible = true;
+            snap.radio_caption.alpha = 1.0;
+            snap.radio_caption.source = "Breaking news on Vice City FM".into();
+            snap.radio_caption.translated = "罪恶都市电台突发新闻".into();
+            snap.overhead_captions.push(OverheadCaption {
+                entity_id: 99,
+                screen_x: 0.50,
+                screen_y: 0.78,
+                distance_m: 6.0,
+                distance_scale: 1.0,
+                alpha: 1.0,
+                source: "Move aside!".into(),
+                translated: "让开点！".into(),
+            });
+            snap
+        };
+
+        let render_rects = |snap: &HudSnapshot| {
+            let mut hud = PengvinHud::new();
+            let state = MockOverlayState::default();
+            let overlay = make_mock_overlay(&state);
+            hud.render(&overlay, &cfg, snap, None);
+            let draws = state.canvases.lock();
+            let radio = draws
+                .iter()
+                .find(|(id, _)| *id == hud.cache.slots[&SLOT_RADIO].canvas_id)
+                .unwrap()
+                .1;
+            let overhead = draws
+                .iter()
+                .find(|(id, _)| *id == hud.cache.slots[&(SLOT_OVERHEAD_BASE | 99)].canvas_id)
+                .unwrap()
+                .1;
+            (radio, overhead)
+        };
+
+        let (baseline_radio, baseline_overhead) = render_rects(&make_snap(false, 0));
+        let (inactive_radio, inactive_overhead) = render_rects(&make_snap(false, 3));
+        let (active_radio, active_overhead) = render_rects(&make_snap(true, 3));
+
+        assert!((inactive_radio.y - baseline_radio.y).abs() < 0.01);
+        assert!((inactive_overhead.y - baseline_overhead.y).abs() < 0.01);
+        assert!(active_radio.y < baseline_radio.y - 10.0);
+        assert!(active_overhead.y < baseline_overhead.y - 10.0);
     }
 }

@@ -223,7 +223,7 @@ impl PluginState {
         }
     }
 
-    fn register_host_integrations(&self, user_ptr: usize) {
+    fn register_host_integrations(&self, user_ptr: usize) -> bool {
         let config = self.runtime.lock().config.clone();
         let handle = self.host.handle();
         let raw = handle.raw();
@@ -244,57 +244,63 @@ impl PluginState {
                 unsafe { (raw.actions.register)(raw.actions.ctx, &ad) }
             };
 
-        let _ = self.action_ids.set(ActionIds {
-            panel: register_action(
-                "leonidasub.panel",
-                "Toggle Settings Panel",
-                "Open or close the LeonidaSub settings panel",
-                KeyChord::key(VK_OEM_5),
-                true,
-            ),
-            toggle: register_action(
-                "leonidasub.toggle",
-                "Toggle Subtitles",
-                "Enable or disable all LeonidaSub subtitles",
-                KeyChord::key(VK_PRIOR),
-                false,
-            ),
-            bilingual: register_action(
-                "leonidasub.bilingual",
-                "Cycle Bilingual Mode",
-                "Switch between target-only and bilingual subtitles",
-                KeyChord::key(VK_NEXT),
-                false,
-            ),
-            language: register_action(
-                "leonidasub.language",
-                "Cycle Subtitle Language",
-                "Switch between installed subtitle languages",
-                KeyChord::key(VK_OEM_1),
-                false,
-            ),
-            preview: register_action(
-                "leonidasub.preview",
-                "Toggle Layout Preview",
-                "Show or hide sample subtitles for layout adjustment",
-                KeyChord::key(VK_END),
-                false,
-            ),
-            export_diag: register_action(
-                "leonidasub.export_diag",
-                "Export Diagnostics",
-                "Write a sanitized diagnostic report to the mod data folder",
-                KeyChord::UNBOUND,
-                true,
-            ),
-            check_update: register_action(
-                "leonidasub.check_update",
-                "Check for Updates",
-                "Check for or apply LeonidaSub updates",
-                KeyChord::UNBOUND,
-                true,
-            ),
-        });
+        let actions_ok = self
+            .action_ids
+            .set(ActionIds {
+                panel: register_action(
+                    "leonidasub.panel",
+                    "Toggle Settings Panel",
+                    "Open or close the LeonidaSub settings panel",
+                    KeyChord::key(VK_OEM_5),
+                    true,
+                ),
+                toggle: register_action(
+                    "leonidasub.toggle",
+                    "Toggle Subtitles",
+                    "Enable or disable all LeonidaSub subtitles",
+                    KeyChord::key(VK_PRIOR),
+                    false,
+                ),
+                bilingual: register_action(
+                    "leonidasub.bilingual",
+                    "Cycle Bilingual Mode",
+                    "Switch between target-only and bilingual subtitles",
+                    KeyChord::key(VK_NEXT),
+                    false,
+                ),
+                language: register_action(
+                    "leonidasub.language",
+                    "Cycle Subtitle Language",
+                    "Switch between installed subtitle languages",
+                    KeyChord::key(VK_OEM_1),
+                    false,
+                ),
+                preview: register_action(
+                    "leonidasub.preview",
+                    "Toggle Layout Preview",
+                    "Show or hide sample subtitles for layout adjustment",
+                    KeyChord::key(VK_END),
+                    false,
+                ),
+                export_diag: register_action(
+                    "leonidasub.export_diag",
+                    "Export Diagnostics",
+                    "Write a sanitized diagnostic report to the mod data folder",
+                    KeyChord::UNBOUND,
+                    true,
+                ),
+                check_update: register_action(
+                    "leonidasub.check_update",
+                    "Check for Updates",
+                    "Check for or apply LeonidaSub updates",
+                    KeyChord::UNBOUND,
+                    true,
+                ),
+            })
+            .is_ok();
+        if !actions_ok {
+            return false;
+        }
 
         let ui_locales: Vec<&str> = std::iter::once("auto")
             .chain(Locale::ALL.iter().map(|l| l.bcp47()))
@@ -386,16 +392,18 @@ impl PluginState {
             )
         };
 
-        let _ = self.config_ids.set(ConfigIds {
-            enabled,
-            ui_language,
-            subtitle_language,
-            music_mode: register_mode("music_mode", "Music Lyrics", config.music.display),
-            radio_mode: register_mode("radio_mode", "Radio Subtitles", config.radio.display),
-            npc_mode: register_mode("npc_mode", "Pedestrian Subtitles", config.npc.display),
-            police_mode: register_mode("police_mode", "Police Dispatch", config.police.display),
-            auto_update,
-        });
+        self.config_ids
+            .set(ConfigIds {
+                enabled,
+                ui_language,
+                subtitle_language,
+                music_mode: register_mode("music_mode", "Music Lyrics", config.music.display),
+                radio_mode: register_mode("radio_mode", "Radio Subtitles", config.radio.display),
+                npc_mode: register_mode("npc_mode", "Pedestrian Subtitles", config.npc.display),
+                police_mode: register_mode("police_mode", "Police Dispatch", config.police.display),
+                auto_update,
+            })
+            .is_ok()
     }
 
     fn persist_config(&self, rt: &mut PluginRuntime) -> bool {
@@ -419,7 +427,7 @@ impl PluginState {
         true
     }
 
-    fn export_diagnostics(&self, rt: &PluginRuntime) {
+    fn export_diagnostics(&self, rt: &mut PluginRuntime) {
         let diag_path = self
             .config_path
             .parent()
@@ -463,9 +471,21 @@ impl PluginState {
             issues_url: "https://github.com/Rakanrkk/LeonidaSub/issues".to_owned(),
         };
         let report = format_diagnostic_report(&input);
-        if std::fs::write(&diag_path, report).is_ok() {
-            let loc = Locale::resolve(&rt.config.general.ui_language, "en");
-            self.host.handle().toast(loc.text(Message::DiagSaved), 3000);
+        let loc = Locale::resolve(&rt.config.general.ui_language, "en");
+        match std::fs::write(&diag_path, report) {
+            Ok(()) => {
+                rt.panel_notice = Some((Message::DiagSaved, false));
+                self.host.handle().toast(loc.text(Message::DiagSaved), 3000);
+            }
+            Err(err) => {
+                rt.settings.diag_failed();
+                rt.panel_notice = Some((Message::DiagError, true));
+                self.host.handle().toast(loc.text(Message::DiagError), 3000);
+                self.host.handle().log(
+                    LogLevel::Warn,
+                    &format!("Exporting diagnostics failed: {err}"),
+                );
+            }
         }
     }
 
@@ -557,7 +577,7 @@ impl PluginState {
             }
         }
         if self.pending.export_diag.swap(false, Ordering::AcqRel) {
-            self.export_diagnostics(&rt);
+            self.export_diagnostics(&mut rt);
         }
         if self.pending.check_update.swap(false, Ordering::AcqRel) {
             self.trigger_update(&mut rt, true);
@@ -682,6 +702,11 @@ impl PluginState {
     }
 
     fn on_overlay(&self, overlay: &Overlay) {
+        let mut hud = self.hud.lock();
+        if self.stop_flag.load(Ordering::Acquire) {
+            hud.destroy_all(overlay);
+            return;
+        }
         let (cfg, snapshot, panel) = {
             let mut shared = self.render_state.lock();
             shared.output_size = (overlay.width, overlay.height);
@@ -691,7 +716,6 @@ impl PluginState {
                 shared.panel.clone(),
             )
         };
-        let mut hud = self.hud.lock();
         hud.render(overlay, &cfg, &snapshot, panel.as_ref());
     }
 
@@ -792,8 +816,9 @@ impl PluginState {
     }
 
     fn trigger_update(&self, rt: &mut PluginRuntime, manual: bool) {
-        if rt.updater_task.is_some() {
+        if let Some(task) = rt.updater_task.as_ref() {
             if manual {
+                task.promote_to_manual();
                 rt.panel_notice = Some((Message::UpdateChecking, false));
                 let loc = Locale::resolve(&rt.config.general.ui_language, "en");
                 self.host
@@ -887,11 +912,14 @@ impl PluginState {
     }
 
     fn shutdown(&self) {
-        self.stop_flag.store(true, Ordering::Release);
+        if self.stop_flag.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let (updater_task, cleanup_thread, loader_threads) = {
             let mut rt = self.runtime.lock();
             rt.layout.release(self.host.handle().raw(), false);
             if rt.settings.open {
+                rt.settings.open = false;
                 let input = self.host.handle().raw().input;
                 (input.focus)(input.ctx, false);
             }
@@ -910,6 +938,12 @@ impl PluginState {
         for handle in loader_threads {
             let _ = handle.join();
         }
+    }
+}
+
+impl Drop for PluginState {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -1214,9 +1248,14 @@ unsafe extern "C" fn on_tick(user: usize, frame: u32, dt: f64, player_ready: boo
 
 unsafe extern "C" fn on_overlay(user: usize, surface: *const Overlay) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if user != 0 && !surface.is_null() {
-            (*(user as *const PluginState)).on_overlay(&*surface);
+        if user == 0 || surface.is_null() {
+            return;
         }
+        let surface_size = std::ptr::addr_of!((*surface).size).read() as usize;
+        if surface_size < std::mem::size_of::<Overlay>() {
+            return;
+        }
+        (*(user as *const PluginState)).on_overlay(&*surface);
     }));
 }
 
@@ -1262,14 +1301,21 @@ pub unsafe extern "C" fn pengvin_mod_entry(
         if callbacks.is_null() {
             return false;
         }
+        let cb_size = std::ptr::addr_of!((*callbacks).size).read() as usize;
+        if cb_size < std::mem::size_of::<ModCallbacks>() {
+            return false;
+        }
         let Some(handle) = HostHandle::from_raw(host) else {
             return false;
         };
         handle.log(LogLevel::Info, "LeonidaSub PengVIn plugin initializing");
         let plugin = Box::new(PluginState::new(handle));
-        let raw_ptr = Box::into_raw(plugin);
-        (*raw_ptr).register_host_integrations(raw_ptr as usize);
+        let user_ptr = (&*plugin as *const PluginState) as usize;
+        if !plugin.register_host_integrations(user_ptr) {
+            return false;
+        }
 
+        let raw_ptr = Box::into_raw(plugin);
         let cb = &mut *callbacks;
         cb.user = raw_ptr as usize;
         cb.tick = Some(on_tick);
@@ -2455,7 +2501,23 @@ mod tests {
         assert_eq!(state.on_gamepad(&released), PAD_B);
         assert_eq!(state.on_gamepad(&back), 0);
 
+        // Open settings panel again so shutdown() must release focus exactly once
+        // even when called explicitly before Drop runs.
+        assert_eq!(state.on_gamepad(&chord), PAD_NAV_MASK);
+        assert!(state.runtime.lock().settings.open);
+        assert!(focus_active.load(Ordering::SeqCst));
+
         state.shutdown();
+        assert!(!state.runtime.lock().settings.open);
+        assert!(!focus_active.load(Ordering::SeqCst));
+
+        // Flip sentinel to verify a second shutdown() / Drop does not re-invoke focus(false).
+        focus_active.store(true, Ordering::SeqCst);
+        state.shutdown();
+        assert!(focus_active.load(Ordering::SeqCst));
+        drop(state);
+        assert!(focus_active.load(Ordering::SeqCst));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2585,5 +2647,20 @@ mod tests {
         assert!(!cfg.general.enabled);
         assert_eq!(cfg.general.language, "ru");
         assert_eq!(cfg.general.auto_update, AutoUpdateMode::Off);
+    }
+
+    #[test]
+    fn ffi_entry_and_overlay_reject_undersized_structs() {
+        let mut small_cbs = ModCallbacks {
+            size: (std::mem::size_of::<ModCallbacks>() - 1) as u32,
+            ..Default::default()
+        };
+        assert!(!unsafe { pengvin_mod_entry(std::ptr::null(), &mut small_cbs) });
+
+        let state = MockOverlayState::default();
+        let mut small_ov = make_mock_overlay(&state);
+        small_ov.size = (std::mem::size_of::<Overlay>() - 1) as u32;
+        unsafe { on_overlay(1, &small_ov) };
+        assert_eq!(state.draw_calls.load(Ordering::Relaxed), 0);
     }
 }
