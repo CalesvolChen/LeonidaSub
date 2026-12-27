@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — 레이아웃 미리보기에서 라디오·가사·경찰 무전 창을 좌클릭 드래그로 이동하고 우클릭으로 개별 초기화할 수 있으며, Ubuntu 24.04(glibc 2.39) 수정, VIctoryBogdy 2.5 지원, 동적 컨트롤러 버튼 안내를 추가했습니다. [레이아웃 설정](../settings.md#layout)
+> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — 읽기 전용 기본 대사 동적 회피, 점멸 별 도주 시 경찰 무전 및 무잠금 머리 본 정밀도 수정, Linux PengVIn 시스템/사용자 정의 글꼴과 Steam Deck 지원, 상위 `v1.4.2` 채널별 증분 패치 업데이트를 추가했습니다. 설정을 닫고 **End**를 눌러 라디오·가사·경찰 무전 창을 드래그해 이동할 수 있습니다. [레이아웃 설정](../settings.md#layout)
 
 GTA VI 기본 버전은 메인 스토리 대화와 컷신에만 자막을 제공합니다. 차량 라디오 DJ 토크와 뉴스, 수백 곡의 노래 가사, 거리를 지나치는 보행자의 대화, 추격전 중 경찰 무전은 모두 자막 없이 재생됩니다.
 

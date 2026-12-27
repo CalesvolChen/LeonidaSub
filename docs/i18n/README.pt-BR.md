@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Arraste com botão esquerdo e restauração individual com botão direito para rádio, letras e polícia na pré-visualização de layout, correção para Ubuntu 24.04 (glibc 2.39), suporte ao VIctoryBogdy 2.5 e dicas dinâmicas de botões do controle. [Configurações de layout](../settings.md#layout)
+> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — desvio dinâmico somente leitura para diálogos nativos, correções no rádio policial com estrelas piscando e na ancoragem sem bloqueio dos ossos da cabeça, melhorias no Linux PengVIn (fontes do sistema/personalizadas e Steam Deck) e patches incrementais por canal do upstream `v1.4.2`. Feche as configurações e pressione **End** para arrastar os quadros de rádio, letras e polícia. [Configurações de layout](../settings.md#layout)
 
 Por padrão, o GTA VI legenda apenas os diálogos da história principal e as cutscenes — locutores de rádio, boletins de notícias, centenas de letras de músicas, conversas de rua pelas quais você passa e comunicações do rádio da polícia durante perseguições ficam sem legendas.
 

@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Yerleşim önizlemesinde radyo, şarkı sözü ve polis telsizi çerçevelerini sol tıkla sürükleyip sağ tıkla tek tek sıfırlama, Ubuntu 24.04 (glibc 2.39) düzeltmesi, VIctoryBogdy 2.5 desteği ve dinamik kumanda tuş ipuçları. [Yerleşim ayarları](../settings.md#layout)
+> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — salt okunur yerel diyaloglardan dinamik kaçınma, yanıp sönen yıldızlarda polis telsizi ve kilitsiz kafa kemiği hizalama düzeltmeleri, Linux PengVIn sistem/özel yazı tipi ve Steam Deck iyileştirmeleri ile `v1.4.2` kanal bazlı artımlı yama güncellemeleri. Ayarları kapatıp **End** tuşuna basarak radyo, şarkı sözü ve polis telsizi çerçevelerini sürükleyebilirsiniz. [Yerleşim ayarları](../settings.md#layout)
 
 GTA VI varsayılan olarak yalnızca ana hikâye diyaloglarını ve ara sahneleri altyazılar; araç radyosu sunucuları ile haber bültenleri, yüzlerce şarkının sözleri, yanından geçtiğiniz sokak sohbetleri ve kovalamaca sırasındaki polis telsizi konuşmaları altyazısız kalır.
 

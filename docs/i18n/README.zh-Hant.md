@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — 支援在版面預覽中左鍵拖曳移動電台、歌詞與警頻字幕框並右鍵單框復位，修復 Ubuntu 24.04（glibc 2.39）相容性，支援 VIctoryBogdy 2.5，並提供動態手把按鍵提示。[版面設定](../settings.zh-CN.md#布局)
+> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — 新增純唯讀原生對白動態避讓，修復閃星逃脫警頻靜默並導入無鎖頭骨錨定，完善 Linux PengVIn 系統/自訂字型與 Steam Deck 適配，接入上游 `v1.4.2` 頻道級增量修補更新。關閉設定後按 **End** 可拖曳電台、歌詞與警頻字幕框。[版面設定](../settings.zh-CN.md#布局)
 
 GTA VI 原版只替主線劇情和過場動畫配了字幕——開車時電台主持人的閒聊與新聞插播、數百首歌曲的歌詞、街邊路人擦肩而過的對話，還有追捕時警用無線電裡的調度播報，遊戲裡原本都沒有字幕。
 

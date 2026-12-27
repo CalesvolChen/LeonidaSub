@@ -1,5 +1,29 @@
 # Changelog · 更新记录
 
+## v1.2.0 (2026-12-28)
+
+### 原生对白动态避让、增量字幕补丁与跨平台稳定性升级
+
+从 v1.1.1 或 v1.0.1 直接升级即可，保留现有配置与字幕库。
+
+- **纯只读原生剧情字幕动态避让**：无 Hook 只读探测游戏原生字幕管理器在屏行数，无对白或单行保持原位，多行与大号原生对白出现时自动上抬电台字幕与路人头顶安全底线，保持四路字幕同屏共存且不遮挡剧情对白。
+- **警频闪星与路人头骨精度修复**：修复通缉空心闪星逃脱期间每 250 ms 震荡导致警频静默的问题，以及音频线程并发释放发射器时的整帧静音误判；新增无锁纯内存 `crSkeletonData` 跨模型头骨查找（无脚本句柄的发声路人也可准确锚定），提升人群视线检查吞吐并消除电台预缓冲早弹与时钟停滞。
+- **渲染、多语种与输入修复**：修复异步隐藏窗口后覆盖层永不恢复的问题；`vicehook` 后端头顶字幕改为基准字号缩放，消除 Wine / Proton / macOS 移动时的逐帧纹理重建风暴；补齐多屏同独显 HDR 纸白精确匹配、头顶避让警察战术卡与歌词左移自动翻卡、泰文高声调防裁切、繁/日/韩字形与缓存隔离、144 Hz 急停阻尼以及游戏失焦手柄焦点守卫。
+- **Linux / Steam Deck 原生 PengVIn 增强**：纯 Rust 解析 `fontconfig` 与 `/run/host/fonts`、支持超 45 MiB Super-OTC 字体与按语种切换字形、补齐自定义字体配置与热重载；新增 FFI 结构体大小校验、退出游戏 `SIGTERM` 宽限收尾、1280×800 战术卡裁剪与拖动准星光标。
+- **上游 `v1.4.2` 增量补丁与安装更新加固**：内置社区翻译索引同步至 `v1.4.2`（俄语补齐全部四路、中文歌词扩充至 36,213 条），接入通道级 `.json.gz` 增量补丁链与单通道 `.sqlite.gz` 基线更新，单通道更新流量从百兆级降至百 KB–数 MB 级；新增 `HTTPS_PROXY` / `NO_PROXY` 代理支持、tar 解压前 PAX 路径校验、单锁事务、Wine 盘符路径转换、更多启动器识别与更严密的诊断日志脱敏。
+
+### Dynamic native dialogue avoidance, incremental subtitle patches and cross-platform fixes
+
+Upgrade directly from v1.1.1 or v1.0.1 to keep your settings and subtitle library.
+
+- **Read-only native dialogue avoidance**: Reads the game's native subtitle manager without hooks to detect active on-screen lines. Radio captions and pedestrian overhead limits stay in place when clear and lift automatically for multiline or large native dialogue so all four channels remain simultaneous without overlapping story captions.
+- **Flashing-star dispatch and lock-free skeleton precision**: Fixes the 250 ms wanted-state oscillation that silenced police captions during flashing-star escapes, plus emitter-pool scan races. Adds lock-free `crSkeletonData` head-bone lookup across models (including speech-only peds without script handles), raises crowd LOS throughput, and fixes prebuffered radio early firing and stalled clocks.
+- **Rendering, typography and input fixes**: Recovers overlays hidden externally by timeout or window transitions; scales `vicehook` overhead textures from a fixed raster to eliminate per-frame texture rebuild storms on Wine / Proton / macOS; matches multi-monitor HDR white levels by display device; avoids the police tactical board and flips the board away from left-docked lyrics; fixes Thai tone clipping, Traditional Chinese / Japanese / Korean glyph selection and cache keys, 144 Hz sudden-stop braking, and unfocused gamepad gating.
+- **Native Linux / Steam Deck PengVIn improvements**: Parses `fontconfig` and `/run/host/fonts` in pure Rust, raises the font cap to 128 MiB for Super-OTC packages, matches glyph locale to the selected language, and adds hot-reloadable custom font settings. Adds FFI struct size guards, graceful `SIGTERM` updater shutdown, 1280×800 tactical card clipping, and a drawn drag cursor.
+- **Upstream `v1.4.2` incremental patches and updater hardening**: Syncs the bundled translations index to `v1.4.2` (full 4-channel Russian and 36,213 music cues) and implements per-channel `.json.gz` patch chains with `.sqlite.gz` baseline fallback, cutting routine pack updates from ~135 MB to kilobytes or a few megabytes. Adds `HTTPS_PROXY` / `NO_PROXY` support, pre-extraction tar/PAX path validation, single-lock update transactions, Wine drive-path translation, broader launcher discovery, and stricter diagnostic sanitization.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v1.1.1 (2026-12-26)
 
 ### 可自定义的字幕布局

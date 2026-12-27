@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Przeciąganie ramek radia, tekstów piosenek i radia policyjnego LPM oraz reset pojedynczej ramki PPM w podglądzie układu, poprawka dla Ubuntu 24.04 (glibc 2.39), obsługa VIctoryBogdy 2.5 i dynamiczne podpowiedzi przycisków kontrolera. [Ustawienia układu](../settings.md#layout)
+> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — dynamiczne omijanie natywnych dialogów w trybie tylko do odczytu, poprawki radia policyjnego podczas migających gwiazdek i bezblokadowego śledzenia kości głowy, obsługa czcionek systemowych/własnych Linux PengVIn i Steam Deck oraz przyrostowe aktualizacje per kanał z `v1.4.2`. Zamknij ustawienia i naciśnij **End**, aby przeciągać ramki radia, tekstów piosenek i policji. [Ustawienia układu](../settings.md#layout)
 
 Domyślnie GTA VI wyświetla napisy wyłącznie do głównego wątku i przerywników filmowych — prowadzący i wiadomości w radiu, setki tekstów piosenek, rozmowy przechodniów na ulicy i komunikaty policyjne podczas pościgów nie mają żadnych napisów.
 

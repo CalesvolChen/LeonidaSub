@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Déplacement par glisser-déposer (clic gauche) et réinitialisation individuelle (clic droit) des cadres radio, paroles et police dans l'aperçu, correctif Ubuntu 24.04 (glibc 2.39), prise en charge de VIctoryBogdy 2.5 et icônes de manette dynamiques. [Options de disposition](../settings.md#layout)
+> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — évitement dynamique des dialogues natifs en lecture seule, correctifs de la radio police (étoiles clignotantes) et du suivi sans verrouillage des os de la tête, améliorations Linux PengVIn (polices système/personnalisées et Steam Deck) et mises à jour incrémentales par canal `v1.4.2`. Fermez les paramètres et appuyez sur **End** pour déplacer les cadres radio, paroles et police. [Options de disposition](../settings.md#layout)
 
 Par défaut, GTA VI ne sous-titre que les dialogues de l'histoire principale et les cinématiques — les animateurs radio et bulletins d'info, des centaines de paroles de chansons, les discussions de rue croisées en marchant et les communications radio de la police pendant les poursuites restent sans sous-titres.
 

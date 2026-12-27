@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Trascinamento con tasto sinistro e ripristino singolo con tasto destro per radio, testi e polizia nell'anteprima layout, correzione per Ubuntu 24.04 (glibc 2.39), supporto VIctoryBogdy 2.5 e suggerimenti dinamici dei tasti controller. [Impostazioni layout](../settings.md#layout)
+> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — evitamento dinamico in sola lettura dei dialoghi nativi, correzioni alla radio della polizia con stelle lampeggianti e all'ancoraggio senza blocchi delle ossa della testa, miglioramenti Linux PengVIn (font di sistema/personalizzati e Steam Deck) e patch incrementali per canale da `v1.4.2`. Chiudi le impostazioni e premi **End** per trascinare i riquadri di radio, testi e polizia. [Impostazioni layout](../settings.md#layout)
 
 Di base, GTA VI sottotitola solo i dialoghi della storia principale e i filmati — speaker radiofonici e notiziari, centinaia di testi musicali, conversazioni in strada e comunicazioni radio della polizia durante gli inseguimenti restano senza sottotitoli.
 

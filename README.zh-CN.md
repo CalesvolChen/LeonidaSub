@@ -49,7 +49,7 @@
 
 ---
 
-> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** 支持在预览中直接拖动电台、歌词和警频字幕。[布局设置](docs/settings.zh-CN.md#布局)
+> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** 新增纯只读原生对白动态避让，修复闪星逃脱警频静默并引入无锁头骨锚定，完善 Linux PengVIn 系统/自定义字体与 Steam Deck 适配，接入上游 `v1.4.2` 通道级增量补丁更新。关闭设置后按 **End** 可直接拖动电台、歌词和警频字幕。[布局设置](docs/settings.zh-CN.md#布局)
 
 GTA VI 原版只给主线剧情和过场动画配了字幕——开车时电台主持人的闲聊与新闻插播、几百首歌的歌词、街边路人擦肩而过的对话，还有追捕时警用无线电里的调度播报，游戏里原本都没有字幕。
 
