@@ -48,7 +48,7 @@
 
 ---
 
-> **v1.0.0 çıktı (2026-12-25)** — Artık Windows, Linux / Steam Deck (yerel `PengVIn` `.so` ve Proton) ile macOS Apple Silicon üzerinde çalışıyor. 15 arayüz ve telsiz kartı dili, 4 kanalda yedek İngilizce SDH, arka planda canlı güncelleme ve `LB + RB + ↓` oyun kumandası kısayolu eklendi. Ayrıntılar için [v1.0.0 sürümüne](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) ve [değişiklik günlüğüne](../../CHANGELOG.md#v100-2026-12-25) göz atın.
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Yerleşim önizlemesinde radyo, şarkı sözü ve polis telsizi çerçevelerini sol tıkla sürükleyip sağ tıkla tek tek sıfırlama, Ubuntu 24.04 (glibc 2.39) düzeltmesi, VIctoryBogdy 2.5 desteği ve dinamik kumanda tuş ipuçları. [Yerleşim ayarları](../settings.md#layout)
 
 GTA VI varsayılan olarak yalnızca ana hikâye diyaloglarını ve ara sahneleri altyazılar; araç radyosu sunucuları ile haber bültenleri, yüzlerce şarkının sözleri, yanından geçtiğiniz sokak sohbetleri ve kovalamaca sırasındaki polis telsizi konuşmaları altyazısız kalır.
 
@@ -93,6 +93,8 @@ Altyazılar duraklatma ekranında, Alt-Tab yapıldığında ve ara sahnelerde ot
 > **Çevrimdışı ve Kararsız Bağlantı**: Bağlantınız kesiliyorsa kaynak altyazı ZIP dosyalarını orijinal adlarıyla kurulum dosyasının yanına bırakın; Setup yerel veriyi kullanıp yalnızca eksik aralıkları indirir ([rehber](../installer.md#slow-or-interrupted-connections)).
 
 ### Linux / Steam Deck (Yerel `PengVIn` ve Wine / Proton)
+
+Yerel Linux araçları ve eklentisi Ubuntu 24.04 (glibc 2.39) üzerinde test edilmiştir. v1.0.1 sürümü `GLIBC_2.43` hatasıyla yüklenemiyorsa yerinde yükseltmek için kurulum betiğini yeniden çalıştırın.
 
 Terminalde tek bir komut çalıştırın (`SHA256SUMS.txt` doğrulaması yapar ve yerel Linux kurulumunu başlatır — kurulum için Wine gerekmez):
 
@@ -203,10 +205,10 @@ Yukarı akış [GTAVI-LocalizationPlus-Translations](https://github.com/liusihan
 | Altyazı Dili | Etiket | Araç Radyosu (`radio`) | Yayalar (`npc`) | Polis Telsizi (`police`) | Şarkı Sözleri (`music`) | Notlar |
 | --- | --- | --- | --- | --- | --- | --- |
 | **English (SDH)** | `en` | 33.728 replik (%100) | 82.134 replik (%100) | 1.114.648 replik (%100) | 33.918 replik (%100) | Dört kanal için temel veritabanına dahildir |
-| **Basitleştirilmiş Çince** | `zh-Hans` | 33.728 replik (%100) | 82.134 replik (%100) | 1.114.648 replik (%100) | 33.800+ replik (%99,6) | Varsayılan olarak indirilir |
-| **Geleneksel Çince** | `zh-Hant` | 33.728 replik (%100) | 82.134 replik (%100) | 1.114.648 replik (%100) | 33.800+ replik (%99,6) | Setup'tan seçin veya `leonidasub-pack fetch <db> --lang zh-Hant` çalıştırın |
-| **Korece (`한국어`)** | `ko` | 33.728 replik (%100) | 82.134 replik (%100) | 1.114.648 replik (%100) | İngilizceye döner | Setup'tan seçin veya `leonidasub-pack fetch <db> --lang ko` çalıştırın |
-| **Rusça (`Русский`)** | `ru` | 1.214 replik (güncelleniyor) | İngilizceye döner | İngilizceye döner | İngilizceye döner | `leonidasub-pack fetch <db> --lang ru` çalıştırın; çevrilmemiş satırlar İngilizce görünür |
+| **Basitleştirilmiş Çince** | `zh-Hans` | 33.728 replik (%100) | 82.134 replik (%100) | 1.114.648 replik (%100) | 36.213 replik (830 şarkı, %100) | Toplam ~1.266.723 replik; varsayılan olarak indirilir |
+| **Geleneksel Çince** | `zh-Hant` | 33.728 replik (%100) | 82.134 replik (%100) | 1.114.648 replik (%100) | 36.213 replik (830 şarkı, %100) | Toplam ~1.266.723 replik; Setup'tan seçin veya `leonidasub-pack fetch <db> --lang zh-Hant` çalıştırın |
+| **Korece (`한국어`)** | `ko` | 33.728 replik (%100) | 82.134 replik (%100) | 1.114.648 replik (%100) | İngilizceye döner | Toplam 1.230.510 replik (3 kanal); Setup'tan seçin veya `leonidasub-pack fetch <db> --lang ko` çalıştırın |
+| **Rusça (`Русский`)** | `ru` | 33.728 replik | 81.631 replik | 1.114.590 replik | 36.213 replik | 4 kanalda toplam 1.266.162 replik; `leonidasub-pack fetch <db> --lang ru` (az sayıda çevrilmemiş satır İngilizce görünür) |
 | **Özel Paketler** | Herhangi bir BCP-47 | Pakete göre | Pakete göre | Pakete göre | Pakete göre | `LeonidaSub/db/languages/<locale>/` içine bırakın; eksik satırlar İngilizceye döner |
 
 Başka bir dil için çeviri paketi mi hazırlıyorsunuz? SQLite tablolarını, `meta` anahtarlarını, UTF-8 kodlamasını ve zaman damgalarını doğrulamak için yerelde `leonidasub-pack verify-pack <dir_or_zip>` çalıştırın — ayrıntılar [CONTRIBUTING.md](../../CONTRIBUTING.md#data-and-translation) içinde.
@@ -233,7 +235,7 @@ Başka bir dil için çeviri paketi mi hazırlıyorsunuz? SQLite tablolarını, 
 | `\` (Ters eğik çizgi) | 6 sayfalık [oyun içi ayar panelini](../settings.md) açar veya kapatır (`End` sekme değiştirir, `PgUp` / `PgDn` satır seçer, `-` / `=` ayarlar veya tuş atar) |
 | **Kumanda ile Açma ve Gezinme** | **`LB + RB + Yön Tuşu Aşağı`** (PS `L1 + R1 + ↓`; **Shortcuts → Gamepad open** altından önayar değiştirilebilir veya kapatılabilir) paneli her an açıp kapatır; açıkken `Yukarı/Aşağı` satır seçer, `Sol/Sağ` ayar değiştirir, `LB` / `RB` sekme değiştirir, `A` (Çarpı) onaylar, `B` (Daire) geri döner/kapatır; kapalıyken kumanda girişine hiç dokunulmaz |
 | **PengVIn Menüsü** | Yerel Linux `PengVIn` üzerinde seçenekler ve tuş atamaları **Settings → PengVIn → Mods → LeonidaSub** altında da bulunur |
-| `End` | 4 kanallı yerleşim önizlemesini aç/kapat · Taşımak için sürükle · Sıfırlamak için sağ tıkla |
+| `End` | 4 kanallı yerleşim önizlemesini aç/kapat. Çerçeveyi taşımak için sol tıkla sürükle, tek çerçeveyi sıfırlamak için sağ tıkla, çıkmak için `End` tuşuna tekrar bas |
 | `;` (Noktalı virgül) | Kurulu altyazı dilleri arasında geçiş yap (`en` İngilizce SDH dahil) |
 | `Page Up` | Tüm altyazıları göster veya gizle |
 | `Page Down` | Araç radyosu, yayalar ve polisi yalnızca hedef dil ile çift dilli mod arasında değiştir |

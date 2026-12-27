@@ -48,7 +48,7 @@
 
 ---
 
-> **v1.0.0 disponibile (2026-12-25)** — Ora attivo su Windows, Linux / Steam Deck (plugin nativo `PengVIn` `.so` e Proton) e macOS Apple Silicon, con 15 lingue per interfaccia e scheda di dispatch, fallback inglese SDH sui 4 canali, aggiornamenti live in background e scorciatoia controller `LB + RB + ↓`. Vedi la [release v1.0.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) e il [changelog](../../CHANGELOG.md#v100-2026-12-25).
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Trascinamento con tasto sinistro e ripristino singolo con tasto destro per radio, testi e polizia nell'anteprima layout, correzione per Ubuntu 24.04 (glibc 2.39), supporto VIctoryBogdy 2.5 e suggerimenti dinamici dei tasti controller. [Impostazioni layout](../settings.md#layout)
 
 Di base, GTA VI sottotitola solo i dialoghi della storia principale e i filmati — speaker radiofonici e notiziari, centinaia di testi musicali, conversazioni in strada e comunicazioni radio della polizia durante gli inseguimenti restano senza sottotitoli.
 
@@ -93,6 +93,8 @@ I sottotitoli si nascondono automaticamente in pausa, con Alt+Tab o nei filmati,
 > **Offline e connessioni instabili**: su connessioni instabili, metti gli ZIP di sottotitoli upstream accanto al Setup con i loro nomi originali; verranno riutilizzati i dati locali e scaricate solo le parti mancanti ([guida](../installer.md#slow-or-interrupted-connections)).
 
 ### Linux / Steam Deck (`PengVIn` nativo e Wine / Proton)
+
+Gli strumenti e il plugin Linux nativi sono testati su Ubuntu 24.04 (glibc 2.39). Se la v1.0.1 non si carica con un errore `GLIBC_2.43`, riesegui l'installer per aggiornare sul posto.
 
 Esegui un solo comando nel terminale (verifica `SHA256SUMS.txt` e avvia l'installer Linux nativo — non serve Wine per il Setup):
 
@@ -203,10 +205,10 @@ Compatibile con i pacchetti lingua `SPEC.md v1` upstream di [GTAVI-LocalizationP
 | Lingua sottotitoli | Tag | Autoradio (`radio`) | Passanti (`npc`) | Radio polizia (`police`) | Testi (`music`) | Note |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Inglese (SDH)** | `en` | 33.728 righe (100%) | 82.134 righe (100%) | 1.114.648 righe (100%) | 33.918 righe (100%) | Incluso nel database di base su tutti e quattro i canali |
-| **Cinese semplificato** | `zh-Hans` | 33.728 righe (100%) | 82.134 righe (100%) | 1.114.648 righe (100%) | 33.800+ righe (99,6%) | Scaricato di base |
-| **Cinese tradizionale** | `zh-Hant` | 33.728 righe (100%) | 82.134 righe (100%) | 1.114.648 righe (100%) | 33.800+ righe (99,6%) | Seleziona nel Setup o `leonidasub-pack fetch <db> --lang zh-Hant` |
-| **Coreano (`한국어`)** | `ko` | 33.728 righe (100%) | 82.134 righe (100%) | 1.114.648 righe (100%) | Fallback inglese | Seleziona nel Setup o `leonidasub-pack fetch <db> --lang ko` |
-| **Russo (`Русский`)** | `ru` | 1.214 righe (in aggiornamento) | Fallback inglese | Fallback inglese | Fallback inglese | `leonidasub-pack fetch <db> --lang ru`; righe non tradotte mostrate in inglese |
+| **Cinese semplificato** | `zh-Hans` | 33.728 righe (100%) | 82.134 righe (100%) | 1.114.648 righe (100%) | 36.213 righe (830 brani, 100%) | ~1.266.723 righe totali; scaricato di base |
+| **Cinese tradizionale** | `zh-Hant` | 33.728 righe (100%) | 82.134 righe (100%) | 1.114.648 righe (100%) | 36.213 righe (830 brani, 100%) | ~1.266.723 righe totali; seleziona nel Setup o `leonidasub-pack fetch <db> --lang zh-Hant` |
+| **Coreano (`한국어`)** | `ko` | 33.728 righe (100%) | 82.134 righe (100%) | 1.114.648 righe (100%) | Fallback inglese | 1.230.510 righe (3 canali); seleziona nel Setup o `leonidasub-pack fetch <db> --lang ko` |
+| **Russo (`Русский`)** | `ru` | 33.728 righe | 81.631 righe | 1.114.590 righe | 36.213 righe | 1.266.162 righe su 4 canali; `leonidasub-pack fetch <db> --lang ru` (alcune righe non tradotte restano in inglese) |
 | **Pacchetti personalizzati** | Qualsiasi BCP-47 | Per pacchetto | Per pacchetto | Per pacchetto | Per pacchetto | Metti in `LeonidaSub/db/languages/<locale>/`; righe mancanti in inglese |
 
 Stai preparando una traduzione per un'altra lingua? Esegui `leonidasub-pack verify-pack <dir_or_zip>` in locale per verificare tabelle SQLite, chiavi `meta`, codifica UTF-8 e timestamp — vedi [CONTRIBUTING.md](../../CONTRIBUTING.md#data-and-translation).
@@ -233,7 +235,7 @@ Stai preparando una traduzione per un'altra lingua? Esegui `leonidasub-pack veri
 | `\` (Backslash) | Apri o chiudi il [pannello impostazioni in gioco](../settings.md) a 6 schede (`End` cambia scheda, `PgUp` / `PgDn` seleziona riga, `-` / `=` regola o assegna) |
 | **Apertura e navigazione controller** | **`LB + RB + Croce direzionale Giù`** (PS `L1 + R1 + ↓`; modificabile o disattivabile in **Shortcuts → Gamepad open**) apre o chiude il pannello in qualsiasi momento; quando è aperto, `Su/Giù` seleziona le righe, `Sinistra/Destra` regola, `LB` / `RB` cambia scheda, `A` (Croce) conferma e `B` (Cerchio) torna indietro/chiude; completamente disattivato da chiuso |
 | **Menu PengVIn** | Su Linux nativo `PengVIn`, opzioni e scorciatoie sono anche in **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Attiva/disattiva anteprima layout a 4 canali · Trascina per spostare · Clic destro per ripristinare |
+| `End` | Attiva/disattiva anteprima layout a 4 canali. Trascina con il tasto sinistro per spostare un riquadro, clic destro per ripristinarlo, premi di nuovo `End` per uscire |
 | `;` (Punto e virgola) | Scorri le lingue sottotitoli installate (incluso `en` inglese SDH) |
 | `Page Up` | Mostra o nascondi tutti i sottotitoli |
 | `Page Down` | Alterna autoradio, passanti e polizia tra lingua selezionata e bilingue |

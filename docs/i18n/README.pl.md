@@ -48,7 +48,7 @@
 
 ---
 
-> **Wyszła wersja v1.0.0 (2026-12-25)** — Działa na Windows, Linux / Steam Deck (natywny `PengVIn` `.so` i Proton) oraz macOS Apple Silicon, z 15 językami interfejsu i karty dyspozytora, zapasowym angielskim SDH dla 4 kanałów, aktualizacjami w tle i skrótem pada `LB + RB + ↓`. Zobacz [wydanie v1.0.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) oraz [listę zmian](../../CHANGELOG.md#v100-2026-12-25).
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Przeciąganie ramek radia, tekstów piosenek i radia policyjnego LPM oraz reset pojedynczej ramki PPM w podglądzie układu, poprawka dla Ubuntu 24.04 (glibc 2.39), obsługa VIctoryBogdy 2.5 i dynamiczne podpowiedzi przycisków kontrolera. [Ustawienia układu](../settings.md#layout)
 
 Domyślnie GTA VI wyświetla napisy wyłącznie do głównego wątku i przerywników filmowych — prowadzący i wiadomości w radiu, setki tekstów piosenek, rozmowy przechodniów na ulicy i komunikaty policyjne podczas pościgów nie mają żadnych napisów.
 
@@ -93,6 +93,8 @@ Napisy chowają się automatycznie podczas pauzy, przełączenia okna (Alt-Tab) 
 > **Offline i niestabilne łącze**: przy wolnym lub przerywanym połączeniu umieść oryginalne archiwa ZIP z napisami obok instalatora bez zmiany nazw — Setup użyje lokalnych danych i dociągnie wyłącznie brakujące fragmenty ([poradnik](../installer.md#slow-or-interrupted-connections)).
 
 ### Linux / Steam Deck (natywny `PengVIn` oraz Wine / Proton)
+
+Natywne narzędzia i wtyczka dla Linuksa są testowane na Ubuntu 24.04 (glibc 2.39). Jeśli v1.0.1 nie uruchamia się z błędem `GLIBC_2.43`, uruchom instalator ponownie, aby zaktualizować w miejscu.
 
 Uruchom jedno polecenie w terminalu (weryfikuje `SHA256SUMS.txt` i odpala natywny instalator dla Linuksa — Wine nie jest potrzebny do uruchomienia Setupu):
 
@@ -203,10 +205,10 @@ Zgodne z pakietami językowymi `SPEC.md v1` z repozytorium [GTAVI-LocalizationPl
 | Język napisów | Tag | Radio samochodowe (`radio`) | Przechodnie (`npc`) | Radio policyjne (`police`) | Teksty piosenek (`music`) | Uwagi |
 | --- | --- | --- | --- | --- | --- | --- |
 | **English (SDH)** | `en` | 33 728 kwestii (100%) | 82 134 kwestii (100%) | 1 114 648 kwestii (100%) | 33 918 kwestii (100%) | Zawarte w bazowej bazie danych dla wszystkich czterech kanałów |
-| **Chiński uproszczony** | `zh-Hans` | 33 728 kwestii (100%) | 82 134 kwestii (100%) | 1 114 648 kwestii (100%) | 33 800+ kwestii (99,6%) | Pobierany domyślnie |
-| **Chiński tradycyjny** | `zh-Hant` | 33 728 kwestii (100%) | 82 134 kwestii (100%) | 1 114 648 kwestii (100%) | 33 800+ kwestii (99,6%) | Wybierz w instalatorze lub uruchom `leonidasub-pack fetch <db> --lang zh-Hant` |
-| **Koreański (`한국어`)** | `ko` | 33 728 kwestii (100%) | 82 134 kwestii (100%) | 1 114 648 kwestii (100%) | Powrót do angielskiego | Wybierz w instalatorze lub uruchom `leonidasub-pack fetch <db> --lang ko` |
-| **Rosyjski (`Русский`)** | `ru` | 1 214 kwestii (aktualizowany) | Powrót do angielskiego | Powrót do angielskiego | Powrót do angielskiego | Uruchom `leonidasub-pack fetch <db> --lang ru`; nieprzetłumaczone kwestie wyświetlają się po angielsku |
+| **Chiński uproszczony** | `zh-Hans` | 33 728 kwestii (100%) | 82 134 kwestii (100%) | 1 114 648 kwestii (100%) | 36 213 kwestii (830 utworów, 100%) | ~1 266 723 kwestii łącznie; pobierany domyślnie |
+| **Chiński tradycyjny** | `zh-Hant` | 33 728 kwestii (100%) | 82 134 kwestii (100%) | 1 114 648 kwestii (100%) | 36 213 kwestii (830 utworów, 100%) | ~1 266 723 kwestii łącznie; wybierz w instalatorze lub uruchom `leonidasub-pack fetch <db> --lang zh-Hant` |
+| **Koreański (`한국어`)** | `ko` | 33 728 kwestii (100%) | 82 134 kwestii (100%) | 1 114 648 kwestii (100%) | Powrót do angielskiego | 1 230 510 kwestii (3 kanały); wybierz w instalatorze lub uruchom `leonidasub-pack fetch <db> --lang ko` |
+| **Rosyjski (`Русский`)** | `ru` | 33 728 kwestii | 81 631 kwestii | 1 114 590 kwestii | 36 213 kwestii | 1 266 162 kwestie na 4 kanałach; `leonidasub-pack fetch <db> --lang ru` (nieliczne nieprzetłumaczone kwestie wracają do angielskiego) |
 | **Własne pakiety** | Dowolny BCP-47 | Zależnie od pakietu | Zależnie od pakietu | Zależnie od pakietu | Zależnie od pakietu | Wrzuć do `LeonidaSub/db/languages/<locale>/`; brakujące kwestie wracają do angielskiego |
 
 Tworzysz pakiet tłumaczenia dla innego języka? Uruchom lokalnie `leonidasub-pack verify-pack <dir_or_zip>`, aby sprawdzić tabele SQLite, klucze `meta`, kodowanie UTF-8 i znaczniki czasu — szczegóły w [CONTRIBUTING.md](../../CONTRIBUTING.md#data-and-translation).
@@ -233,7 +235,7 @@ Tworzysz pakiet tłumaczenia dla innego języka? Uruchom lokalnie `leonidasub-pa
 | `\` (Ukośnik wsteczny) | Otwórz lub zamknij 6-stronicowy [panel ustawień w grze](../settings.md) (`End` przełącza zakładki, `PgUp` / `PgDn` wybiera wiersze, `-` / `=` zmienia wartość lub przypisuje klawisz) |
 | **Otwieranie i nawigacja padem** | **`LB + RB + krzyżak w dół`** (PS `L1 + R1 + ↓`; ustawienie można zmienić lub wyłączyć w **Shortcuts → Gamepad open**) otwiera lub zamyka panel w dowolnym momencie; przy otwartym panelu `góra/dół` wybiera wiersze, `lewo/prawo` zmienia wartości, `LB` / `RB` przełącza zakładki, `A` (Krzyżyk) zatwierdza, a `B` (Kółko) cofa/zamyka; gdy panel jest zamknięty, wejście pada nie jest ruszane |
 | **Menu PengVIn** | Na natywnym Linuksie `PengVIn` opcje i skróty są też dostępne w **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Przełącz podgląd układu 4 kanałów · Przeciągnij · Prawy przycisk przywraca pozycję |
+| `End` | Przełącz podgląd układu 4 kanałów. Przeciągnij LPM, aby przesunąć ramkę, kliknij PPM, aby przywrócić pojedynczą ramkę, naciśnij ponownie `End`, aby wyjść |
 | `;` (Średnik) | Przełączaj kolejno zainstalowane języki napisów (w tym angielski SDH `en`) |
 | `Page Up` | Pokaż lub ukryj wszystkie napisy |
 | `Page Down` | Przełącz radio, przechodniów i policję między samym tłumaczeniem a trybem dwujęzycznym |

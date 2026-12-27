@@ -109,7 +109,7 @@ deployment_duration_sec = 20.0
 # Modifiers must match exactly. Add 1 for Ctrl, 2 for Shift, 4 for Alt.
 # require_alt adds Alt to all bindings.
 require_alt = false
-panel_vk = 0xDC            # Backslash opens settings. End changes pages.
+panel_vk = 0xDC            # Backslash opens settings. End changes pages when open, or enters layout preview/drag when closed.
 panel_mods = 0
 # Gamepad chord bitmask to open/close settings (0x0302 = LB + RB + D-Pad Down; 0 disables).
 panel_pad_mask = 0x0302

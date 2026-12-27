@@ -206,10 +206,10 @@ Compatible with upstream [GTAVI-LocalizationPlus-Translations](https://github.co
 | Subtitle Language | Tag | Car Radio (`radio`) | Pedestrians (`npc`) | Police Scanner (`police`) | Song Lyrics (`music`) | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | **English (SDH)** | `en` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | 33,918 cues (100%) | Included in the base database across all four channels |
-| **Simplified Chinese** | `zh-Hans` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | 33,800+ cues (99.6%) | Downloaded by default |
-| **Traditional Chinese** | `zh-Hant` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | 33,800+ cues (99.6%) | Select in Setup or run `leonidasub-pack fetch <db> --lang zh-Hant` |
-| **Korean (`한국어`)** | `ko` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | Falls back to English | Select in Setup or run `leonidasub-pack fetch <db> --lang ko` |
-| **Russian (`Русский`)** | `ru` | 1,214 cues (updating) | Falls back to English | Falls back to English | Falls back to English | Run `leonidasub-pack fetch <db> --lang ru`; untranslated lines show original English |
+| **Simplified Chinese** | `zh-Hans` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | 36,213 cues (830 songs, 100%) | ~1,266,723 total cues; downloaded by default |
+| **Traditional Chinese** | `zh-Hant` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | 36,213 cues (830 songs, 100%) | ~1,266,723 total cues; select in Setup or run `leonidasub-pack fetch <db> --lang zh-Hant` |
+| **Korean (`한국어`)** | `ko` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | Falls back to English | 1,230,510 total cues (3 channels); select in Setup or run `leonidasub-pack fetch <db> --lang ko` |
+| **Russian (`Русский`)** | `ru` | 33,728 cues | 81,631 cues | 1,114,590 cues | 36,213 cues | 1,266,162 total cues across 4 channels; select in Setup or run `leonidasub-pack fetch <db> --lang ru` (a few untranslated lines fall back to English) |
 | **Custom Packs** | Any BCP-47 | Per pack | Per pack | Per pack | Per pack | Drop into `LeonidaSub/db/languages/<locale>/`; missing lines fall back to English |
 
 Building a translation pack for another language? Run `leonidasub-pack verify-pack <dir_or_zip>` locally to check SQLite tables, `meta` keys, UTF-8 encoding, and timestamps—see [CONTRIBUTING.md](CONTRIBUTING.md#data-and-translation).

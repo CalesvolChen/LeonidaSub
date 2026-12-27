@@ -48,7 +48,7 @@
 
 ---
 
-> **v1.0.0 disponível (2026-12-25)** — Agora compatível com Windows, Linux / Steam Deck (`PengVIn` `.so` nativo e Proton) e macOS Apple Silicon, com 15 idiomas de interface e cartão de despacho, fallback SDH em inglês nos 4 canais, atualizações em segundo plano e atalho de controle `LB + RB + ↓`. Veja o [Release v1.0.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) e o [Changelog](../../CHANGELOG.md#v100-2026-12-25).
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Arraste com botão esquerdo e restauração individual com botão direito para rádio, letras e polícia na pré-visualização de layout, correção para Ubuntu 24.04 (glibc 2.39), suporte ao VIctoryBogdy 2.5 e dicas dinâmicas de botões do controle. [Configurações de layout](../settings.md#layout)
 
 Por padrão, o GTA VI legenda apenas os diálogos da história principal e as cutscenes — locutores de rádio, boletins de notícias, centenas de letras de músicas, conversas de rua pelas quais você passa e comunicações do rádio da polícia durante perseguições ficam sem legendas.
 
@@ -93,6 +93,8 @@ As legendas se ocultam automaticamente ao pausar, alternar de janela ou entrar e
 > **Reaproveitamento offline e rede instável**: Em conexões instáveis, coloque os ZIPs de legendas do upstream ao lado do instalador com os nomes originais; ele reaproveita os dados locais e baixa apenas as partes faltantes ([guia](../installer.md#slow-or-interrupted-connections)).
 
 ### Linux / Steam Deck (`PengVIn` nativo e Wine / Proton)
+
+As ferramentas e o plugin nativos para Linux são testados no Ubuntu 24.04 (glibc 2.39). Se a v1.0.1 falhar ao carregar com erro `GLIBC_2.43`, execute o instalador novamente para atualizar no local.
 
 Execute um único comando no terminal (verifica `SHA256SUMS.txt` e executa o instalador nativo para Linux — não precisa de Wine para rodar o Setup):
 
@@ -203,10 +205,10 @@ Compatível com os pacotes de idioma `SPEC.md v1` do upstream [GTAVI-Localizatio
 | Idioma das legendas | Tag | Rádio do carro (`radio`) | Pedestres (`npc`) | Rádio da polícia (`police`) | Letras (`music`) | Observações |
 | --- | --- | --- | --- | --- | --- | --- |
 | **English (SDH)** | `en` | 33.728 falas (100%) | 82.134 falas (100%) | 1.114.648 falas (100%) | 33.918 falas (100%) | Incluído na base de dados nos quatro canais |
-| **Chinês Simplificado** | `zh-Hans` | 33.728 falas (100%) | 82.134 falas (100%) | 1.114.648 falas (100%) | 33.800+ falas (99,6%) | Baixado por padrão |
-| **Chinês Tradicional** | `zh-Hant` | 33.728 falas (100%) | 82.134 falas (100%) | 1.114.648 falas (100%) | 33.800+ falas (99,6%) | Selecione no Setup ou rode `leonidasub-pack fetch <db> --lang zh-Hant` |
-| **Coreano (`한국어`)** | `ko` | 33.728 falas (100%) | 82.134 falas (100%) | 1.114.648 falas (100%) | Fallback para inglês | Selecione no Setup ou rode `leonidasub-pack fetch <db> --lang ko` |
-| **Russo (`Русский`)** | `ru` | 1.214 falas (em atualização) | Fallback para inglês | Fallback para inglês | Fallback para inglês | Rode `leonidasub-pack fetch <db> --lang ru`; falas sem tradução exibem inglês |
+| **Chinês Simplificado** | `zh-Hans` | 33.728 falas (100%) | 82.134 falas (100%) | 1.114.648 falas (100%) | 36.213 falas (830 músicas, 100%) | ~1.266.723 falas no total; baixado por padrão |
+| **Chinês Tradicional** | `zh-Hant` | 33.728 falas (100%) | 82.134 falas (100%) | 1.114.648 falas (100%) | 36.213 falas (830 músicas, 100%) | ~1.266.723 falas no total; selecione no Setup ou rode `leonidasub-pack fetch <db> --lang zh-Hant` |
+| **Coreano (`한국어`)** | `ko` | 33.728 falas (100%) | 82.134 falas (100%) | 1.114.648 falas (100%) | Fallback para inglês | 1.230.510 falas (3 canais); selecione no Setup ou rode `leonidasub-pack fetch <db> --lang ko` |
+| **Russo (`Русский`)** | `ru` | 33.728 falas | 81.631 falas | 1.114.590 falas | 36.213 falas | 1.266.162 falas nos 4 canais; `leonidasub-pack fetch <db> --lang ru` (poucas linhas não traduzidas ficam em inglês) |
 | **Pacotes personalizados** | Qualquer BCP-47 | Conforme o pacote | Conforme o pacote | Conforme o pacote | Conforme o pacote | Coloque em `LeonidaSub/db/languages/<locale>/`; falas faltantes exibem inglês |
 
 Está criando um pacote de tradução para outro idioma? Rode `leonidasub-pack verify-pack <dir_or_zip>` localmente para verificar tabelas SQLite, chaves `meta`, codificação UTF-8 e timestamps — consulte [CONTRIBUTING.md](../../CONTRIBUTING.md#data-and-translation).
@@ -233,7 +235,7 @@ Está criando um pacote de tradução para outro idioma? Rode `leonidasub-pack v
 | `\` (Barra invertida) | Abre ou fecha o [painel de configurações de 6 abas](../settings.md) (`End` troca de aba, `PgUp` / `PgDn` seleciona linhas, `-` / `=` ajusta ou vincula) |
 | **Abrir e navegar com controle** | **`LB + RB + Direcional para baixo`** (PS `L1 + R1 + ↓`; troque o atalho ou desative em **Shortcuts → Gamepad open**) abre ou fecha o painel a qualquer momento; com ele aberto, `D-Pad ↑/↓` seleciona, `D-Pad ←/→` ajusta, `LB` / `RB` troca de aba, `A` (Cruz) confirma e `B` (Círculo) volta/fecha; fica totalmente inativo quando fechado |
 | **Menu PengVIn** | No Linux `PengVIn` nativo, as opções e atalhos também ficam em **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Alterna a pré-visualização dos 4 canais · Arraste para mover · Clique direito para restaurar |
+| `End` | Alterna a pré-visualização dos 4 canais. Arraste com o botão esquerdo para mover um quadro, clique com o direito para restaurá-lo e pressione `End` novamente para sair |
 | `;` (Ponto e vírgula) | Alterna entre os idiomas de legenda instalados (incluindo `en` English SDH) |
 | `Page Up` | Mostra ou oculta todas as legendas |
 | `Page Down` | Alterna rádio do carro, pedestres e polícia entre apenas idioma alvo e bilíngue |

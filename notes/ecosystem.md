@@ -1,4 +1,4 @@
-# 全平台运行时、框架与多语种生态档案（2026-12-25）
+# 全平台运行时、框架与多语种生态档案（2026-12-27）
 
 目标构建统一为 Xbox Series `1.0.2.1`（`game_scarlett_master.exe`，PE 时间戳 `1794606036`，`6,829` 个 native，主窗口类 `sgaWindowClass` / 标题 `"Americas"`）。Series X 与 Series S 档位共用同一二进制映像。
 
@@ -6,10 +6,10 @@
 
 | 运行时 / 启动器 | 可执行文件 | `mods` 探测路径与优先级 | 加载条件与注意事项 |
 | --- | --- | --- | --- |
-| `larp` (LarpCity) / `larp-more-better` / `CNF-Larp-Community` / `CNF-Larp-AMD` | `larp.exe` | 1. `bin/` 上级 `mods/`；2. `larp.exe` 同级 `mods/`；3. `%LOCALAPPDATA%\larp\mods`；4. `LARP_MODS_DIR`（存在 `larp-launcher.exe` 时忽略） | 异常退出后首次启动进入 Safe Mode 不加载插件（`LARP_SAFE_MODE=0` 可覆盖）；占用 `F5–F10` |
+| `larp` (LarpCity) / `larp-more-better` / `CNF-Larp-Community` / `CNF-Larp-AMD` | `larp.exe` | 1. `<larp-root>\mods`；2. `<exe-dir>\mods`；3. `%LOCALAPPDATA%\larp\mods`（`LARP_NO_MODS=1` 可整体禁用） | 异常退出后首次启动进入 Safe Mode 不加载插件（`LARP_SAFE_MODE=0` 可覆盖）；占用 `F5–F10` |
 | `Nerr` | `larp-nerr.exe` | 同 `larp` | 需设置 `LARP_LOAD_MODS=1` 或在启动器勾选加载本地 DLL/ASI |
 | 原版 `CNF-Larp` / `GIMZZY` | `larp.exe` | `larp.exe` 同级或 `bin/` 上级 `mods/` | 无内置加载器，需在 `larp.exe` 同级放 ViceHook `xinput1_4.dll` |
-| `VODKA` | `vodka.exe` | 1. `%APPDATA%\app.skuza.vodka\launcher-config.json` 的 `paths.modsDir`；2. `%LOCALAPPDATA%\VODKA\mods`；3. `vodka.exe` 同级 `mods/`；4. `LARP_MODS_DIR` | 禁用插件后缀为 `.off` 或 `.disabled`，更新时须保留禁用态 |
+| `VODKA` | `vodka.exe` | 1. `LARP_MODS_DIR`；2. `vodka.exe` 同级 `mods/`；3. 上级 `mods/`（`LARP_NO_MODS=1` 可整体禁用） | 禁用插件后缀为 `.off` 或 `.disabled`（VISE 项禁用移入 `.disabled/` 子目录），更新时须保留禁用态 |
 | `Vodka-RDNA` | `vodka.exe` | `%APPDATA%\app.vglalala.vodka-rdna\mods` | RDNA 分支 |
 | `VIctory` / `VIctory-NVIDIA` | `victory.exe` | `%VICTORY_HOME%\mods`，未设时 `%LOCALAPPDATA%\victory\mods` | 占用 `F1–F3`、`F7–F9`；DLSS FG 2x 下需 `ViceHook.ini` `[overlay] in_frame=1` |
 | `foxhound` | `victory.exe` | 固定 `%LOCALAPPDATA%\victory\mods`（忽略 `VICTORY_HOME`） | — |
@@ -19,12 +19,12 @@
 | `Kelvaroq` | `kelvaroq-engine.exe` | 用户自选（含 `ViceHook.dll` 与 `ViceHookKelvaroq.dll`） | 需在启动器 Mods 页手动添加 `ViceHookKelvaroq.dll` |
 | `Kovak` / `MiniXS` | `kovak.exe` / `MiniXS.exe` | `%APPDATA%\app.kovak\mods` / `%LOCALAPPDATA%\minixs\mods`（或 exe 同级 `mods/`） | — |
 | `Keystone` / `Leonida` | `leonida.exe` 等 | `mods\.keystone` 所在 `mods/` | 仅识别带 `mod.json` 的包 |
-| `AmericasLauncher` | 聚合启动器 | 读取 `%LOCALAPPDATA%\AmericasLauncher\config.json`（`VodkaInstallDir`、`CustomRunnersDir`），编译版 VODKA 位于 `sources\vodka\target\release\mods` | — |
+| `AmericasLauncher` / `LauncherVI` | 聚合启动器 | 读取 `%LOCALAPPDATA%\AmericasLauncher\config.json`（`VodkaInstallDir`、`CustomRunnersDir`），编译版 VODKA 位于 `sources\vodka\target\release\mods`；`LauncherVI v1.2.0` 工坊已适配 `LeonidaSub` | — |
 | `VILauncher` (`Mandyhub`) | 聚合启动器 | 读取 `%APPDATA%\VILauncher\settings.json`（`install_dir`），扫描 `%LOCALAPPDATA%\{VILauncher,Mandyhub,VI Launcher}` 及 `target\<owner>_<repo>` | — |
 
 ## 2. Linux / SteamOS / Steam Deck 双轨生态
 
-### 2.1 原生 Linux 轨道：`PengVIn`（`0.3.2` stable，`pengvin-mod` MIT ABI `1.8`）
+### 2.1 原生 Linux 轨道：`PengVIn`（`0.3.3-hotfix` stable，`pengvin-mod` MIT ABI `1.8`）
 - **配置与路径**：
   - 配置文件：`${XDG_CONFIG_HOME:-~/.config}/PengVIn/config.toml`（`game` 为游戏目录，`[title].mods` 为自定义 Mod 根目录）。
   - 程序路径：`${XDG_DATA_HOME:-~/.local/share}/PengVIn/current/pengvin`。
@@ -52,10 +52,10 @@
 
 ## 3. macOS Apple Silicon (M1–M5) 生态
 
-- **`WinMac` (`sahib453/WinMac`)**：
+- **`WinMac` (`sahib453/WinMac`，最新 `v0.1.19`)**：
   - 扫描路径：`$WINMAC_DIR`、`~/WinMac*`、`~/Downloads/WinMac*`、`~/Desktop/WinMac*`、`~/Applications/WinMac*`。
   - 插件目录：`<WinMac>/target/<triple>/release/mods`（与 `winmac.exe` 同级）；存档位于 `~/Library/Application Support/WinMac/Saves`。
-  - 需 `WINMAC_MODS=1`（或 `WINMAC_MODS_DIR`）启用加载。`WINMAC_GPU=d3d12`（D3DMetal）支持标准绘制与 `in_frame=1`；`WINMAC_GPU=metal` 依赖宿主导出 `winmac_overlay_{register,create_texture,destroy_texture,submit}`（目前仅 `WinMac-flash` 分支提供，上游主分支未导出）。
+  - 需 `WINMAC_MODS=1`（或 `WINMAC_MODS_DIR`）启用加载。`v0.1.19` 新增 `F10` HDR 开关。`WINMAC_GPU=d3d12`（D3DMetal）支持标准绘制与 `in_frame=1`；`WINMAC_GPU=metal` 依赖宿主导出 `winmac_overlay_{register,create_texture,destroy_texture,submit}`（目前仅 `WinMac-flash` 分支提供，上游主分支未导出）。
 - **`Florida Driving Sim` (FDS)**：
   - 数据路径：`~/Library/Application Support/Florida Driving Sim`（`fds.toml`、`mods/<name>/`），缓存 `~/Library/Caches/florida-driving-sim`，日志 `~/Library/Logs/florida-driving-sim`。
   - 画面桥接：`ViceHook 0.33.0+` 通过 `FdsGetModHostApi` / `FDS_MOD_HOST_API` 获取 `FdsHost`（144 字节 v1 表），每帧经 `onPresent` + `submit` 将整窗预乘 BGRA 位图交给 FDS Metal 渲染。插件通过 `setTexturePixels` + `drawImage` 绘制的内容会自动汇总上屏。FDS 自行加载同目录 `.asi`，`Insert` 热重载不生效。
@@ -63,10 +63,11 @@
 
 ## 4. `ViceHook` 与 `VISE` ABI 边界、性能与打包格式
 
-- **`VISE` (`letilav0/VISE`) 兼容层**：
-  - 核心文件（`xinput1_4.dll`、`vise_core.dll`、`vise.ini`）位于 runner `.exe` 同级（覆盖 54 种 runner 可执行文件名模式）；`.vmod` 插件位于 `plugins/`，`vise.mod.json` 包位于 `packages/<id>/`。注意：已有 `vise_core.dll` 时不可在 `mods/` 放入第二个 `ViceHook.dll`。
-  - 内置 `ViceHook.dll` 桥接（`getHookVersion() == 0x001E00`，212 符号）完整实现了 `<= 0.20.0` 的全部 196 个函数（**含 `0.15+` 的 `createTextureFromPixels` 与 `setTexturePixels`**），但**缺失 `0.21.0–0.29.2` 的 109 个函数**（无 `drawBlur`、`drawTextStyled`、`layerBegin`、`inputOwnerPush`、`pauseRowAdd`），且导出序号与上游错位。
-  - **二进制兼容铁律**：全部通过 `GetProcAddress` 按函数名动态解析；核心功能仅依赖 `<= 0.20.0` 导出，`0.21+` 导出全部作为 `Option` 可选增强，即可单 `.asi` 通吃 `ViceHook` 与纯 `VISE`。
+- **`ViceHook`（最新 `v0.35.0`）**：新增 Coroq 适配、`vicerpf-mod.json` 清单格式及 `F8` Safe Mode 启动恢复。
+- **`VISE` (`letilav0/VISE`，最新 `v1.1.0`) 兼容层**：
+  - 核心文件（`xinput1_4.dll`、`vise_core.dll`、`vise.ini`）位于 runner `.exe` 同级；`v1.1.0` 新增 `VISE-Manager.exe`，支持 60+ runner（含 Coroq / Tequila / Anachronic）。`.vmod` 插件位于 `plugins/`，`vise.mod.json` 包位于 `packages/<id>/`，禁用项移入 `.disabled/` 子目录。注意：已有 `vise_core.dll` 时不可在 `mods/` 放入第二个 `ViceHook.dll`。
+  - `VISE v1.1.0` 内置 `ViceHook.dll` 桥接已升级至 `0.34.0` parity（315 导出）。旧版 VISE（`getHookVersion() == 0x001E00`，212 符号）仅完整实现 `<= 0.20.0` 的 196 个函数（**含 `0.15+` 的 `createTextureFromPixels` 与 `setTexturePixels`**），**缺失 `0.21.0–0.29.2` 的 109 个函数**（无 `drawBlur`、`drawTextStyled`、`layerBegin`、`inputOwnerPush`、`pauseRowAdd`），且导出序号与上游错位。
+  - **二进制兼容铁律**：仍维持全部通过 `GetProcAddress` 按函数名动态解析；核心功能仅依赖 `<= 0.20.0` 导出，`0.21+` 导出全部作为 `Option` 可选增强，即可单 `.asi` 通吃 `ViceHook` 与新旧版纯 `VISE`。
 - **`setTexturePixels` 性能约束**（`vicehook/src/overlay.cpp`）：
   - 每次调用均整块拷贝 `vector<uint32_t>` 并触发渲染线程销毁重建 `ID2D1Bitmap`（Wine 软件路径还会二次拷贝）。
   - **严禁每帧上传整屏纹理**：必须按活跃字幕块/卡片拆分**紧凑包围盒纹理**，仅在文字或样式改变时调用 `setTexturePixels`；位置跟随（如路人头顶移动）与淡入淡出仅每帧调用 `drawImage(tex, x, y, w, h, opacity)`，保持零像素拷贝。
@@ -83,6 +84,6 @@
 - **Xbox 原生 13 语种**：`en`（唯一配音 + 字幕）、`fr`、`de`、`it`、`ja`、`ko`、`pl`、`pt-BR`、`ru`、`es-MX` (`es-419`)、`es-ES` (`es`)、`zh-Hans`、`zh-Hant`。社区活跃高需求非官方语种含 `tr`（土耳其语）、`th`（泰语）、`ar`（阿拉伯语）、`fa`（波斯语）、`uk`（乌克兰语）、`vi`（越南语）、`id`（印尼语）。
 - **`GTAVI-LocalizationPlus-Translations`（`SPEC.md` Schema v1）**：
   - 发布索引：`releases/latest/download/index.json` + `pack.<locale>.zip`（解压至 `<db_root>/languages/<locale>/<resource_id>.sqlite` + `pack.json`，`resource_id` 含 `music`、`radio`、`npc`、`police_unified`）。
-  - `v1.3.0` 已发版：`zh-Hans`（4 库 1,264,310 条）、`zh-Hant`（4 库 1,264,310 条）、`ko`（缺 `music`，其余 3 库 1,230,510 条）、`ru`（首批 `radio` 1,214 条；PR #17–#19 正补齐 `npc`/`music`/`police`，PR #16 扩容 `music` 至 830 首 34,918 条）。
+  - `v1.4.2` 已发版：`zh-Hans` / `zh-Hant`（4 路合计约 1,266,723 条：`npc` 82,134 + `radio` 33,728 + `police` 1,114,648 + `music` 36,213，830 首 100% 覆盖）、`ru`（4 路已补齐，合计 1,266,162 条：`radio` 33,728 + `music` 36,213 + `npc` 81,631 + `police` 1,114,590，少量未译项仍自动回退英文原文）、`ko`（仍为 3 路 1,230,510 条，`music` 回退英文原文）。
   - **缺译回退契约**：表 `subtitle_cue(audio_id, a, b, src, zh, speaker)` 保留全量行，未译行 `zh = ""`；非中文语种若某频道无对应 `<locale>/<resource_id>.sqlite`，须借用基准库的时间轴与 `src` 并启用 `subtitle_source_only = true`（屏蔽基准库 `zh` 中文译文），确保输出纯净英文原文（同时天然满足欧美母语/听障玩家的四路英文 SDH 无障碍字幕需求）。
   - **官方术语表**：`glossary/official/` 提供 12 门官方语言的 172 条带 GTA VI label 哈希的对照 CSV（涵盖地名、电台、节目、角色、载具）。

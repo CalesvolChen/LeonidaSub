@@ -48,7 +48,7 @@
 
 ---
 
-> **v1.0.0 정식 출시(2026-12-25)** — Windows, Linux / Steam Deck(네이티브 `PengVIn` `.so` 및 Proton), macOS Apple Silicon을 지원하며 15개 UI 및 경찰 배차 카드 언어, 4채널 영어 SDH 폴백, 백그라운드 자동 업데이트, `LB + RB + ↓` 컨트롤러 단축키를 포함합니다. 자세한 내용은 [v1.0.0 릴리스](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) 및 [변경 내역](../../CHANGELOG.md#v100-2026-12-25)을 확인하세요.
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — 레이아웃 미리보기에서 라디오·가사·경찰 무전 창을 좌클릭 드래그로 이동하고 우클릭으로 개별 초기화할 수 있으며, Ubuntu 24.04(glibc 2.39) 수정, VIctoryBogdy 2.5 지원, 동적 컨트롤러 버튼 안내를 추가했습니다. [레이아웃 설정](../settings.md#layout)
 
 GTA VI 기본 버전은 메인 스토리 대화와 컷신에만 자막을 제공합니다. 차량 라디오 DJ 토크와 뉴스, 수백 곡의 노래 가사, 거리를 지나치는 보행자의 대화, 추격전 중 경찰 무전은 모두 자막 없이 재생됩니다.
 
@@ -93,6 +93,8 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 > **오프라인 및 불안정한 네트워크 재사용**: 연결이 불안정할 때는 원본 파일명 그대로 업스트림 자막 ZIP을 설치 프로그램 옆에 두면 로컬 데이터를 재사용하고 누락된 구간만 받습니다([가이드](../installer.md#slow-or-interrupted-connections)).
 
 ### Linux / Steam Deck(네이티브 `PengVIn` 및 Wine / Proton)
+
+네이티브 Linux 도구와 플러그인은 Ubuntu 24.04(glibc 2.39)에서 테스트되었습니다. v1.0.1이 `GLIBC_2.43` 오류로 로드되지 않으면 설치 스크립트를 다시 실행해 제자리에서 업그레이드하세요.
 
 터미널에서 한 줄 명령을 실행하세요(`SHA256SUMS.txt`를 검증하고 네이티브 Linux 설치 프로그램을 실행하므로 Wine이 필요 없습니다):
 
@@ -203,10 +205,10 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | 자막 언어 | 태그 | 차량 라디오 (`radio`) | 보행자 (`npc`) | 경찰 무전 (`police`) | 노래 가사 (`music`) | 비고 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **English (SDH)** | `en` | 33,728행 (100%) | 82,134행 (100%) | 1,114,648행 (100%) | 33,918행 (100%) | 기본 데이터베이스에 4채널 전체 포함 |
-| **简体中文** | `zh-Hans` | 33,728행 (100%) | 82,134행 (100%) | 1,114,648행 (100%) | 33,800+행 (99.6%) | 기본 다운로드 |
-| **繁體中文** | `zh-Hant` | 33,728행 (100%) | 82,134행 (100%) | 1,114,648행 (100%) | 33,800+행 (99.6%) | 설치 시 선택 또는 `leonidasub-pack fetch <db> --lang zh-Hant` |
-| **한국어** | `ko` | 33,728행 (100%) | 82,134행 (100%) | 1,114,648행 (100%) | 영어로 폴백 | 설치 시 선택 또는 `leonidasub-pack fetch <db> --lang ko` |
-| **Русский** | `ru` | 1,214행(업데이트 중) | 영어로 폴백 | 영어로 폴백 | 영어로 폴백 | `leonidasub-pack fetch <db> --lang ru`(미번역 줄은 영어 원문 표시) |
+| **简体中文** | `zh-Hans` | 33,728행 (100%) | 82,134행 (100%) | 1,114,648행 (100%) | 36,213행 (830곡, 100%) | 4채널 합계 약 1,266,723행; 기본 다운로드 |
+| **繁體中文** | `zh-Hant` | 33,728행 (100%) | 82,134행 (100%) | 1,114,648행 (100%) | 36,213행 (830곡, 100%) | 4채널 합계 약 1,266,723행; 설치 시 선택 또는 `leonidasub-pack fetch <db> --lang zh-Hant` |
+| **한국어** | `ko` | 33,728행 (100%) | 82,134행 (100%) | 1,114,648행 (100%) | 영어로 폴백 | 3채널 합계 1,230,510행; 설치 시 선택 또는 `leonidasub-pack fetch <db> --lang ko` |
+| **Русский** | `ru` | 33,728행 | 81,631행 | 1,114,590행 | 36,213행 | 4채널 합계 1,266,162행; `leonidasub-pack fetch <db> --lang ru`(일부 미번역 줄은 영어로 표시) |
 | **사용자 지정 팩** | 임의 BCP-47 | 팩에 따름 | 팩에 따름 | 팩에 따름 | 팩에 따름 | `LeonidaSub/db/languages/<locale>/`에 배치; 누락 줄은 영어로 폴백 |
 
 다른 언어의 번역 팩을 제작 중이라면 로컬에서 `leonidasub-pack verify-pack <dir_or_zip>`으로 SQLite 테이블, `meta` 키, UTF-8 인코딩, 타임스탬프를 검사할 수 있습니다. 자세한 내용은 [CONTRIBUTING.md](../../CONTRIBUTING.md#data-and-translation)를 참조하세요.
@@ -233,7 +235,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | `\`(백슬래시) | 6페이지 [게임 내 설정 패널](../settings.md) 열기/닫기(`End` 탭 전환, `PgUp` / `PgDn` 항목 선택, `-` / `=` 조정 또는 바인딩) |
 | **컨트롤러 열기 및 탐색** | **`LB + RB + 방향키 아래`**(PS `L1 + R1 + ↓`, **Shortcuts → Gamepad open**에서 프리셋 변경/비활성화 가능)로 언제든 설정 패널을 열거나 닫습니다. 열려 있을 때 `방향키 위/아래` 선택, `방향키 좌/우` 조정, `LB` / `RB` 탭 전환, `A`(×) 확인, `B`(○) 뒤로/닫기이며 닫혀 있을 때는 게임 입력에 전혀 개입하지 않습니다 |
 | **PengVIn 메뉴** | 네이티브 Linux `PengVIn`에서는 **Settings → PengVIn → Mods → LeonidaSub**에서도 옵션 및 단축키를 바꿀 수 있습니다 |
-| `End` | 4채널 레이아웃 미리보기 전환 · 드래그로 이동 · 우클릭으로 초기화 |
+| `End` | 4채널 레이아웃 미리보기 전환. 좌클릭 드래그로 자막 창 이동, 우클릭으로 개별 창 초기화, 다시 `End`를 눌러 종료 |
 | `;`(세미콜론) | 설치된 자막 언어 순환(`en` 영어 SDH 포함) |
 | `Page Up` | 모든 자막 표시/숨기기 |
 | `Page Down` | 차량 라디오·보행자·경찰 무전의 번역 단독/이중 언어 모드 전환 |

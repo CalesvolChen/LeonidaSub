@@ -48,7 +48,7 @@
 
 ---
 
-> **v1.0.0 disponible (2026-12-25)** — Fonctionne désormais sur Windows, Linux / Steam Deck (plugin natif `PengVIn` `.so` et Proton) ainsi que macOS Apple Silicon, avec 15 langues d'interface et de fiche de dispatch, repli anglais SDH sur les 4 canaux, mises à jour en arrière-plan à chaud et raccourci manette `LB + RB + ↓`. Voir la [release v1.0.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) et le [journal des modifications](../../CHANGELOG.md#v100-2026-12-25).
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — Déplacement par glisser-déposer (clic gauche) et réinitialisation individuelle (clic droit) des cadres radio, paroles et police dans l'aperçu, correctif Ubuntu 24.04 (glibc 2.39), prise en charge de VIctoryBogdy 2.5 et icônes de manette dynamiques. [Options de disposition](../settings.md#layout)
 
 Par défaut, GTA VI ne sous-titre que les dialogues de l'histoire principale et les cinématiques — les animateurs radio et bulletins d'info, des centaines de paroles de chansons, les discussions de rue croisées en marchant et les communications radio de la police pendant les poursuites restent sans sous-titres.
 
@@ -93,6 +93,8 @@ Les sous-titres se masquent automatiquement en pause, lors d'un Alt+Tab ou en ci
 > **Hors ligne et connexions instables** : sur une connexion instable, placez les ZIP de sous-titres amont à côté de l'installeur avec leurs noms d'origine ; il réutilisera les données locales et ne téléchargera que les segments manquants ([guide](../installer.md#slow-or-interrupted-connections)).
 
 ### Linux / Steam Deck (`PengVIn` natif et Wine / Proton)
+
+Les outils et le plugin Linux natifs sont testés sur Ubuntu 24.04 (glibc 2.39). Si la v1.0.1 échoue avec une erreur `GLIBC_2.43`, relancez l'installeur pour mettre à jour sur place.
 
 Exécutez une seule commande dans le terminal (vérifie `SHA256SUMS.txt` et lance l'installeur Linux natif — aucun Wine requis pour l'installation) :
 
@@ -203,10 +205,10 @@ Compatible avec les packs de langue `SPEC.md v1` du projet amont [GTAVI-Localiza
 | Langue des sous-titres | Balise | Radio voiture (`radio`) | Piétons (`npc`) | Radio police (`police`) | Paroles (`music`) | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Anglais (SDH)** | `en` | 33 728 répliques (100 %) | 82 134 répliques (100 %) | 1 114 648 répliques (100 %) | 33 918 répliques (100 %) | Inclus dans la base de base sur les quatre canaux |
-| **Chinois simplifié** | `zh-Hans` | 33 728 répliques (100 %) | 82 134 répliques (100 %) | 1 114 648 répliques (100 %) | 33 800+ répliques (99,6 %) | Téléchargé par défaut |
-| **Chinois traditionnel** | `zh-Hant` | 33 728 répliques (100 %) | 82 134 répliques (100 %) | 1 114 648 répliques (100 %) | 33 800+ répliques (99,6 %) | Sélectionner dans l'installeur ou `leonidasub-pack fetch <db> --lang zh-Hant` |
-| **Coréen (`한국어`)** | `ko` | 33 728 répliques (100 %) | 82 134 répliques (100 %) | 1 114 648 répliques (100 %) | Repli en anglais | Sélectionner dans l'installeur ou `leonidasub-pack fetch <db> --lang ko` |
-| **Russe (`Русский`)** | `ru` | 1 214 répliques (en cours) | Repli en anglais | Repli en anglais | Repli en anglais | `leonidasub-pack fetch <db> --lang ru` ; lignes non traduites affichées en anglais |
+| **Chinois simplifié** | `zh-Hans` | 33 728 répliques (100 %) | 82 134 répliques (100 %) | 1 114 648 répliques (100 %) | 36 213 répliques (830 titres, 100 %) | ~1 266 723 répliques au total ; téléchargé par défaut |
+| **Chinois traditionnel** | `zh-Hant` | 33 728 répliques (100 %) | 82 134 répliques (100 %) | 1 114 648 répliques (100 %) | 36 213 répliques (830 titres, 100 %) | ~1 266 723 répliques au total ; sélectionner dans l'installeur ou `leonidasub-pack fetch <db> --lang zh-Hant` |
+| **Coréen (`한국어`)** | `ko` | 33 728 répliques (100 %) | 82 134 répliques (100 %) | 1 114 648 répliques (100 %) | Repli en anglais | 1 230 510 répliques (3 canaux) ; sélectionner dans l'installeur ou `leonidasub-pack fetch <db> --lang ko` |
+| **Russe (`Русский`)** | `ru` | 33 728 répliques | 81 631 répliques | 1 114 590 répliques | 36 213 répliques | 1 266 162 répliques sur 4 canaux ; `leonidasub-pack fetch <db> --lang ru` (rares lignes non traduites en anglais) |
 | **Packs personnalisés** | Tout BCP-47 | Selon le pack | Selon le pack | Selon le pack | Selon le pack | Déposer dans `LeonidaSub/db/languages/<locale>/` ; lignes manquantes en anglais |
 
 Vous créez un pack pour une autre langue ? Exécutez `leonidasub-pack verify-pack <dir_or_zip>` en local pour contrôler les tables SQLite, les clés `meta`, l'encodage UTF-8 et les horodatages — voir [CONTRIBUTING.md](../../CONTRIBUTING.md#data-and-translation).
@@ -233,7 +235,7 @@ Vous créez un pack pour une autre langue ? Exécutez `leonidasub-pack verify-pa
 | `\` (Barre oblique inversée) | Ouvrir ou fermer le [panneau de paramètres en jeu](../settings.md) à 6 onglets (`End` change d'onglet, `PgUp` / `PgDn` sélectionnent une ligne, `-` / `=` ajustent ou réassignent) |
 | **Ouverture et navigation manette** | **`LB + RB + croix directionnelle Bas`** (PS `L1 + R1 + ↓` ; modifiable ou désactivable dans **Shortcuts → Gamepad open**) ouvre ou ferme le panneau à tout moment ; une fois ouvert, `Haut/Bas` sélectionne la ligne, `Gauche/Droite` ajuste, `LB` / `RB` change d'onglet, `A` (Croix) valide et `B` (Rond) revient/ferme ; totalement inactif quand le panneau est fermé |
 | **Menu PengVIn** | Sous Linux natif `PengVIn`, les options et raccourcis sont aussi accessibles dans **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Basculer l'aperçu de disposition des 4 canaux · Glisser pour déplacer · Clic droit pour réinitialiser |
+| `End` | Basculer l'aperçu de disposition des 4 canaux. Clic gauche + glisser pour déplacer un cadre, clic droit pour réinitialiser ce cadre, rappuyer sur `End` pour quitter |
 | `;` (Point-virgule) | Faire défiler les langues de sous-titres installées (dont `en` anglais SDH) |
 | `Page Up` | Afficher ou masquer tous les sous-titres |
 | `Page Down` | Basculer radio voiture, piétons et police entre langue cible seule et bilingue |

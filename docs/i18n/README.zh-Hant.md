@@ -48,7 +48,7 @@
 
 ---
 
-> **v1.0.0 正式版發布（2026-12-25）** — 現已支援 Windows、Linux / Steam Deck（原生 `PengVIn` `.so` 與 Proton）以及 macOS Apple Silicon，內建 15 種介面與警情卡語言、四路英文原文字幕後備、背景靜默熱更新，以及 `LB + RB + ↓` 手把快捷面板。詳見 [v1.0.0 發行頁](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) 與 [更新紀錄](../../CHANGELOG.md#v100-2026-12-25)。
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** — 支援在版面預覽中左鍵拖曳移動電台、歌詞與警頻字幕框並右鍵單框復位，修復 Ubuntu 24.04（glibc 2.39）相容性，支援 VIctoryBogdy 2.5，並提供動態手把按鍵提示。[版面設定](../settings.zh-CN.md#布局)
 
 GTA VI 原版只替主線劇情和過場動畫配了字幕——開車時電台主持人的閒聊與新聞插播、數百首歌曲的歌詞、街邊路人擦肩而過的對話，還有追捕時警用無線電裡的調度播報，遊戲裡原本都沒有字幕。
 
@@ -93,6 +93,8 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 > **離線與不穩定網路複用**：連線品質不佳時，可先將上游字幕 ZIP 保留原檔名放在安裝程式同資料夾，安裝程式會直接校驗複用本地檔案、只補齊缺少的區段（詳見[安裝指南](../installer.md#slow-or-interrupted-connections)）。
 
 ### Linux / Steam Deck（原生 `PengVIn` 與 Wine / Proton）
+
+原生 Linux 工具與外掛於 Ubuntu 24.04（glibc 2.39）測試。若 v1.0.1 無法載入並提示缺少 `GLIBC_2.43`，請重新執行安裝指令碼原地升級。
 
 在終端機執行一行指令即可（自動核對 `SHA256SUMS.txt` 並呼叫原生 Linux 安裝程式，不需透過 Wine 執行安裝程式）：
 
@@ -203,10 +205,10 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | 字幕語言 | 代碼 | 車載電台 (`radio`) | 路人對話 (`npc`) | 警用無線電 (`police`) | 歌曲歌詞 (`music`) | 說明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **English (SDH)** | `en` | 33,728 條 (100%) | 82,134 條 (100%) | 1,114,648 條 (100%) | 33,918 條 (100%) | 基準資料庫內建完整四路英文原文字幕 |
-| **简体中文** | `zh-Hans` | 33,728 條 (100%) | 82,134 條 (100%) | 1,114,648 條 (100%) | 33,800+ 條 (99.6%) | 安裝程式預設下載 |
-| **繁體中文** | `zh-Hant` | 33,728 條 (100%) | 82,134 條 (100%) | 1,114,648 條 (100%) | 33,800+ 條 (99.6%) | 可在安裝程式選擇，或執行 `leonidasub-pack fetch <db> --lang zh-Hant` |
-| **한국어（韓語）** | `ko` | 33,728 條 (100%) | 82,134 條 (100%) | 1,114,648 條 (100%) | 後備為英文原文 | 可在安裝程式選擇，或執行 `leonidasub-pack fetch <db> --lang ko` |
-| **Русский（俄語）** | `ru` | 1,214 條（持續更新） | 後備為英文原文 | 後備為英文原文 | 後備為英文原文 | 執行 `leonidasub-pack fetch <db> --lang ru`；未翻譯句子自動顯示英文原文 |
+| **简体中文** | `zh-Hans` | 33,728 條 (100%) | 82,134 條 (100%) | 1,114,648 條 (100%) | 36,213 條 (830 首, 100%) | 4 路合計約 1,266,723 條；安裝程式預設下載 |
+| **繁體中文** | `zh-Hant` | 33,728 條 (100%) | 82,134 條 (100%) | 1,114,648 條 (100%) | 36,213 條 (830 首, 100%) | 4 路合計約 1,266,723 條；可在安裝程式選擇，或執行 `leonidasub-pack fetch <db> --lang zh-Hant` |
+| **한국어（韓語）** | `ko` | 33,728 條 (100%) | 82,134 條 (100%) | 1,114,648 條 (100%) | 後備為英文原文 | 3 路合計 1,230,510 條；可在安裝程式選擇，或執行 `leonidasub-pack fetch <db> --lang ko` |
+| **Русский（俄語）** | `ru` | 33,728 條 | 81,631 條 | 1,114,590 條 | 36,213 條 | 4 路合計 1,266,162 條；執行 `leonidasub-pack fetch <db> --lang ru`（少量未譯項自動回退英文原文） |
 | **自訂語言包** | 任意 BCP-47 | 視語言包而定 | 視語言包而定 | 視語言包而定 | 視語言包而定 | 放入 `LeonidaSub/db/languages/<locale>/` 即可自動識別，缺少的句子後備顯示英文 |
 
 正在製作其他語言的翻譯包嗎？可於本地執行 `leonidasub-pack verify-pack <dir_or_zip>` 檢查 SQLite 資料表、`meta` 欄位、UTF-8 編碼與時間戳記——詳見 [CONTRIBUTING.zh-CN.md](../../CONTRIBUTING.zh-CN.md#数据与翻译)。
@@ -233,7 +235,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | `\`（反斜線） | 開啟或關閉 6 頁[遊戲內設定面板](../settings.zh-CN.md)（`End` 切換分頁、`PgUp` / `PgDn` 選擇項目、`-` / `=` 調整數值或綁定按鍵） |
 | **手把開啟與操作** | **`LB + RB + 方向鍵下`**（PS `L1 + R1 + ↓`，「雙肩鍵 + 下／字幕區」；可於 **快捷鍵 → 手把開關面板** 更換預設或停用）隨時開啟或關閉設定面板；開啟期間使用 `方向鍵上/下` 選擇、`方向鍵左/右` 調整、`LB` / `RB` 切換分頁、`A`（×）確認、`B`（○）返回或關閉；面板關閉時完全不攔截任何手把輸入 |
 | **PengVIn 選單整合** | 在 Linux 原生 `PengVIn` 環境下，亦可直接於 **Settings → PengVIn → Mods → LeonidaSub** 調整選項與熱鍵 |
-| `End` | 切換四路字幕版面預覽 · 左鍵拖曳 · 右鍵復位 |
+| `End` | 切換四路字幕版面預覽。左鍵拖曳移動字幕框，右鍵單框復位，再按 `End` 退出 |
 | `;`（分號） | 循環切換已安裝的字幕語言（含 `en` 英文 SDH） |
 | `Page Up` | 顯示或隱藏所有字幕 |
 | `Page Down` | 將車載電台、路人對話與警頻切換於「僅譯文」與「雙語」之間 |

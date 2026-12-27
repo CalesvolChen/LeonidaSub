@@ -9,6 +9,7 @@ on:
       - "docs/**"
       - "notes/**"
       - "crates/leonida-pack/src/legacy-files.json"
+      - "scripts/repo_stats.py"
   pull_request:
 
 permissions:
