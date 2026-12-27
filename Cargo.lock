@@ -489,7 +489,6 @@ dependencies = [
  "leonida-vicehook",
  "parking_lot",
  "png",
- "rustc-hash 2.1.4",
  "windows",
 ]
 
@@ -515,7 +514,6 @@ dependencies = [
  "rustc-hash 2.1.4",
  "serde",
  "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -582,7 +580,6 @@ dependencies = [
  "lzma-rust2",
  "rusqlite",
  "serde_json",
- "sha2",
  "tempfile",
  "toml_edit",
  "windows",
@@ -592,8 +589,6 @@ dependencies = [
 name = "leonida-vicehook"
 version = "1.1.1"
 dependencies = [
- "anyhow",
- "leonida-core",
  "leonida-probe",
  "once_cell",
  "thiserror",
