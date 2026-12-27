@@ -31,6 +31,13 @@ const WINDOWS_CORE_FONTS: &[(&str, &str)] = &[
     ("tahoma.ttf", "Tahoma"),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontRole {
+    #[default]
+    NativeSubtitle,
+    Ui,
+}
+
 #[derive(Debug, Clone)]
 pub struct StyledLine {
     pub text: String,
@@ -39,6 +46,7 @@ pub struct StyledLine {
     pub color: [u8; 4],
     pub bold: bool,
     pub align: TextAlign,
+    pub font_role: FontRole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -90,6 +98,10 @@ pub struct RasterBitmap {
 
 pub struct TextRasterizer {
     locale: String,
+    native_font_path: Option<PathBuf>,
+    native_font_family: Option<String>,
+    ui_font_family: Option<String>,
+    loaded_custom_family: Option<String>,
     font_system: FontSystem,
     swash_cache: SwashCache,
 }
@@ -107,12 +119,14 @@ impl TextRasterizer {
 
     pub fn with_locale(language: &str) -> Self {
         let locale = map_language_to_bcp47(language).to_owned();
-        let mut db = Database::new();
-        db.load_system_fonts();
-        load_fallback_fonts(&mut db);
+        let (db, loaded_custom_family) = build_font_database(None);
         let font_system = FontSystem::new_with_locale_and_db(locale.clone(), db);
         Self {
             locale,
+            native_font_path: None,
+            native_font_family: None,
+            ui_font_family: None,
+            loaded_custom_family,
             font_system,
             swash_cache: SwashCache::new(),
         }
@@ -120,6 +134,10 @@ impl TextRasterizer {
 
     pub fn locale(&self) -> &str {
         &self.locale
+    }
+
+    pub fn loaded_custom_family(&self) -> Option<&str> {
+        self.loaded_custom_family.as_deref()
     }
 
     pub fn set_locale(&mut self, language: &str) -> bool {
@@ -131,6 +149,33 @@ impl TextRasterizer {
         self.font_system = FontSystem::new_with_locale_and_db(target.to_owned(), db);
         self.swash_cache = SwashCache::new();
         self.locale = target.to_owned();
+        true
+    }
+
+    pub fn set_fonts(
+        &mut self,
+        native_path: Option<&Path>,
+        native_family: Option<&str>,
+        ui_family: Option<&str>,
+    ) -> bool {
+        let native_path = normalize_path_opt(native_path);
+        let native_family = normalize_opt(native_family);
+        let ui_family = normalize_opt(ui_family);
+        let path_changed = self.native_font_path != native_path;
+        let family_changed =
+            self.native_font_family != native_family || self.ui_font_family != ui_family;
+        if !path_changed && !family_changed {
+            return false;
+        }
+        if path_changed {
+            let (db, loaded_custom_family) = build_font_database(native_path.as_deref());
+            self.font_system = FontSystem::new_with_locale_and_db(self.locale.clone(), db);
+            self.native_font_path = native_path;
+            self.loaded_custom_family = loaded_custom_family;
+        }
+        self.swash_cache = SwashCache::new();
+        self.native_font_family = native_family;
+        self.ui_font_family = ui_family;
         true
     }
 
@@ -162,8 +207,21 @@ impl TextRasterizer {
             buffer.set_wrap(&mut self.font_system, Wrap::WordOrGlyph);
             buffer.set_size(&mut self.font_system, Some(max_w), None);
 
+            let family = match line.font_role {
+                FontRole::NativeSubtitle => self
+                    .native_font_family
+                    .as_deref()
+                    .or(self.loaded_custom_family.as_deref())
+                    .map(Family::Name)
+                    .unwrap_or(Family::SansSerif),
+                FontRole::Ui => self
+                    .ui_font_family
+                    .as_deref()
+                    .map(Family::Name)
+                    .unwrap_or(Family::SansSerif),
+            };
             let attrs = Attrs::new()
-                .family(Family::SansSerif)
+                .family(family)
                 .weight(if line.bold {
                     Weight::SEMIBOLD
                 } else {
@@ -376,6 +434,52 @@ impl FontScanState {
             files_loaded: 0,
         }
     }
+}
+
+fn normalize_opt(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn normalize_path_opt(value: Option<&Path>) -> Option<PathBuf> {
+    let path = value?;
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    match path.to_str() {
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(trimmed))
+            }
+        }
+        None => Some(path.to_path_buf()),
+    }
+}
+
+fn build_font_database(native_font_path: Option<&Path>) -> (Database, Option<String>) {
+    let mut db = Database::new();
+    let loaded_custom_family = native_font_path.and_then(|path| {
+        let mut scan = FontScanState::from_db(&db);
+        load_font_path(&mut db, path, &mut scan);
+        if !path.is_file() {
+            return None;
+        }
+        db.faces().find_map(|face| {
+            face.families
+                .iter()
+                .map(|(name, _)| name.trim())
+                .find(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
+    });
+    db.load_system_fonts();
+    load_fallback_fonts(&mut db);
+    (db, loaded_custom_family)
 }
 
 fn load_fallback_fonts(db: &mut Database) {
@@ -775,6 +879,7 @@ mod tests {
                         color: [255, 255, 255, 255],
                         bold: false,
                         align: TextAlign::Center,
+                        font_role: FontRole::NativeSubtitle,
                     }],
                     640.0,
                     OutlineStyle::default(),
@@ -805,5 +910,177 @@ mod tests {
                 "expected outline pixels around glyphs for {text}"
             );
         }
+    }
+
+    fn find_system_font_file() -> PathBuf {
+        let mut probe_db = Database::new();
+        probe_db.load_system_fonts();
+        load_fallback_fonts(&mut probe_db);
+        let found = probe_db
+            .faces()
+            .find_map(|face| match &face.source {
+                Source::File(path) if path.is_file() && is_font_file(path) => Some(path.clone()),
+                _ => None,
+            })
+            .expect("system should expose at least one readable font file");
+        found
+    }
+
+    #[test]
+    fn set_fonts_is_idempotent_and_refreshes_on_change() {
+        let mut raster = TextRasterizer::new();
+        assert!(!raster.set_fonts(None, None, None));
+        assert!(!raster.set_fonts(Some(Path::new("   ")), Some(""), Some("\t")));
+        assert!(raster.set_fonts(None, Some("Sans"), None));
+        assert!(!raster.set_fonts(None, Some("  Sans  "), Some("")));
+        assert!(raster.set_fonts(None, Some("Sans"), Some("Serif")));
+        assert!(!raster.set_fonts(None, Some("Sans"), Some("Serif")));
+        assert!(raster.set_fonts(None, None, None));
+        assert!(!raster.set_fonts(None, None, None));
+    }
+
+    #[test]
+    fn custom_font_path_registers_family_and_invalid_inputs_fallback_safely() {
+        let real_font_path = find_system_font_file();
+
+        let mut raster = TextRasterizer::new();
+        assert!(raster.set_fonts(Some(&real_font_path), None, None));
+        assert!(
+            raster
+                .loaded_custom_family()
+                .is_some_and(|name| !name.is_empty()),
+            "expected loaded_custom_family from {}",
+            real_font_path.display()
+        );
+        assert!(!raster.set_fonts(Some(&real_font_path), None, None));
+
+        for role in [FontRole::NativeSubtitle, FontRole::Ui] {
+            let bmp = raster
+                .rasterize_lines(
+                    &[StyledLine {
+                        text: "LeonidaSub Font Test 测试".to_owned(),
+                        font_size: 22.0,
+                        line_height: 30.0,
+                        color: [255, 255, 255, 255],
+                        bold: false,
+                        align: TextAlign::Left,
+                        font_role: role,
+                    }],
+                    480.0,
+                    OutlineStyle::default(),
+                )
+                .expect("non-empty bitmap with custom font");
+            let visible = bmp
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] > 0)
+                .count();
+            assert!(visible > 20, "expected visible glyphs for role={role:?}");
+        }
+
+        assert!(raster.set_fonts(
+            Some(Path::new("nonexistent-leonidasub-font-dir/missing.ttf")),
+            Some("LeonidaSub_NonExistent_Native_Family_9999"),
+            Some("LeonidaSub_NonExistent_Ui_Family_9999"),
+        ));
+        assert!(raster.loaded_custom_family().is_none());
+
+        for role in [FontRole::NativeSubtitle, FontRole::Ui] {
+            let bmp = raster
+                .rasterize_lines(
+                    &[StyledLine {
+                        text: "Fallback Check 字体回退".to_owned(),
+                        font_size: 22.0,
+                        line_height: 30.0,
+                        color: [255, 255, 255, 255],
+                        bold: false,
+                        align: TextAlign::Center,
+                        font_role: role,
+                    }],
+                    480.0,
+                    OutlineStyle::default(),
+                )
+                .expect("non-empty bitmap on missing family fallback");
+            let visible = bmp
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] > 0)
+                .count();
+            assert!(
+                visible > 20,
+                "expected fallback glyphs when family is missing for role={role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn family_only_update_skips_database_rebuild_and_preserves_loaded_custom_family() {
+        let real_font_path = find_system_font_file();
+        let ext = real_font_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("ttf");
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "leonidasub_pengvin_font_no_rescan_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let tmp_font = tmp_dir.join(format!("custom.{ext}"));
+        fs::copy(&real_font_path, &tmp_font).unwrap();
+
+        let mut raster = TextRasterizer::new();
+        assert!(raster.set_fonts(Some(&tmp_font), None, None));
+        let expected_family = raster
+            .loaded_custom_family()
+            .expect("loaded_custom_family should be populated for font file")
+            .to_owned();
+
+        // Remove the file so a full database rescan would clear loaded_custom_family.
+        fs::remove_file(&tmp_font).unwrap();
+
+        assert!(raster.set_fonts(Some(&tmp_font), Some("CustomNativeFamily"), None));
+        assert_eq!(
+            raster.loaded_custom_family(),
+            Some(expected_family.as_str())
+        );
+
+        assert!(raster.set_fonts(
+            Some(&tmp_font),
+            Some("CustomNativeFamily"),
+            Some("CustomUiFamily"),
+        ));
+        assert_eq!(
+            raster.loaded_custom_family(),
+            Some(expected_family.as_str())
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn directory_native_font_path_does_not_set_loaded_custom_family() {
+        let real_font_path = find_system_font_file();
+        let ext = real_font_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("ttf");
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "leonidasub_pengvin_font_dir_path_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        fs::copy(&real_font_path, tmp_dir.join(format!("dir_font.{ext}"))).unwrap();
+
+        let mut raster = TextRasterizer::new();
+        assert!(raster.set_fonts(Some(&tmp_dir), None, None));
+        assert!(raster.loaded_custom_family().is_none());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

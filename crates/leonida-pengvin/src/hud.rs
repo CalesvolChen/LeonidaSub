@@ -1,7 +1,7 @@
 //! GPU-composited PengVIn overlay renderer with content-hashed streaming RGBA8 canvas caching.
 
 use crate::abi::Overlay;
-use crate::raster::{OutlineStyle, StyledLine, TextAlign, TextRasterizer};
+use crate::raster::{FontRole, OutlineStyle, StyledLine, TextAlign, TextRasterizer};
 use leonida_core::caption_layout::{solve_overhead_around_dialogue, OverheadBoxInput, ScreenRect};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor};
 use leonida_core::i18n::{Locale, Message};
@@ -234,7 +234,13 @@ impl PengvinHud {
         if overlay.width < 16.0 || overlay.height < 16.0 {
             return;
         }
-        if self.raster.set_locale(&cfg.general.language) {
+        let locale_changed = self.raster.set_locale(&cfg.general.language);
+        let fonts_changed = self.raster.set_fonts(
+            cfg.render.native_font_path.as_deref(),
+            cfg.render.native_font_family.as_deref(),
+            cfg.render.ui_font_family.as_deref(),
+        );
+        if locale_changed || fonts_changed {
             self.cache.destroy_all(overlay);
         }
         self.cache.begin_frame();
@@ -270,6 +276,7 @@ impl PengvinHud {
                         color: [192, 255, 235, 255],
                         bold: true,
                         align: TextAlign::Center,
+                        font_role: FontRole::Ui,
                     },
                     ScreenRect {
                         x: overlay.width * 0.28,
@@ -559,6 +566,7 @@ impl PengvinHud {
                         color: [200, 220, 245, 255],
                         bold: false,
                         align: TextAlign::Left,
+                        font_role: FontRole::Ui,
                     });
                 }
             }
@@ -571,6 +579,7 @@ impl PengvinHud {
                         color: [220, 225, 235, 255],
                         bold: false,
                         align: TextAlign::Left,
+                        font_role: FontRole::Ui,
                     });
                 }
             }
@@ -590,6 +599,7 @@ impl PengvinHud {
                     color: [240, 245, 255, 255],
                     bold: true,
                     align: TextAlign::Left,
+                    font_role: FontRole::Ui,
                 }];
                 let header_w = (card_w - 38.0 * scale).max(40.0);
                 let header_room = (header_h - 8.0 * scale).max(14.0);
@@ -681,6 +691,7 @@ impl PengvinHud {
                 color: [255, 245, 240, 255],
                 bold: true,
                 align: TextAlign::Left,
+                font_role: FontRole::Ui,
             }];
             let text_w = (bw - 48.0 * scale).max(60.0);
             let text_h = (bh - 12.0 * scale).max(16.0);
@@ -749,6 +760,7 @@ impl PengvinHud {
                 color: [220, 200, 240, 255],
                 bold: true,
                 align: TextAlign::Left,
+                font_role: FontRole::Ui,
             });
         }
         let count = cfg.music.max_visible_lines.max(1).min(lyrics.lines.len());
@@ -779,6 +791,7 @@ impl PengvinHud {
                     color,
                     bold: line.is_active,
                     align: TextAlign::Left,
+                    font_role: FontRole::Ui,
                 });
             }
         }
@@ -884,6 +897,7 @@ impl PengvinHud {
                 color: [240, 245, 255, 255],
                 bold: true,
                 align: TextAlign::Center,
+                font_role: FontRole::Ui,
             };
             self.draw_label(
                 overlay,
@@ -959,6 +973,7 @@ impl PengvinHud {
                 },
                 bold: idx == view.selected,
                 align: TextAlign::Left,
+                font_role: FontRole::Ui,
             };
             self.draw_label(
                 overlay,
@@ -995,6 +1010,7 @@ impl PengvinHud {
                 },
                 bold: false,
                 align: TextAlign::Left,
+                font_role: FontRole::Ui,
             };
             self.draw_label(
                 overlay,
@@ -1041,6 +1057,7 @@ fn build_bilingual_lines(
                     color: [255, 255, 255, 255],
                     bold: false,
                     align,
+                    font_role: FontRole::NativeSubtitle,
                 });
             }
         }
@@ -1054,6 +1071,7 @@ fn build_bilingual_lines(
                     color: [255, 255, 255, 255],
                     bold: false,
                     align,
+                    font_role: FontRole::NativeSubtitle,
                 });
             }
         }
@@ -1066,6 +1084,7 @@ fn build_bilingual_lines(
                     color: [255, 255, 255, 255],
                     bold: false,
                     align,
+                    font_role: FontRole::NativeSubtitle,
                 });
                 if !src.is_empty() && src != tr {
                     lines.push(StyledLine {
@@ -1075,6 +1094,7 @@ fn build_bilingual_lines(
                         color: [215, 225, 240, 235],
                         bold: false,
                         align,
+                        font_role: FontRole::NativeSubtitle,
                     });
                 }
             } else if !src.is_empty() {
@@ -1085,6 +1105,7 @@ fn build_bilingual_lines(
                     color: [255, 255, 255, 255],
                     bold: false,
                     align,
+                    font_role: FontRole::NativeSubtitle,
                 });
             }
         }
@@ -1127,6 +1148,7 @@ fn hash_lines(lines: &[StyledLine], max_width_px: u32) -> u64 {
         line.color.hash(&mut h);
         line.bold.hash(&mut h);
         (line.align as u8).hash(&mut h);
+        (line.font_role as u8).hash(&mut h);
     }
     h.finish()
 }
@@ -1723,5 +1745,42 @@ pub(crate) mod test_overlay {
         assert!((inactive_overhead.y - baseline_overhead.y).abs() < 0.01);
         assert!(active_radio.y < baseline_radio.y - 10.0);
         assert!(active_overhead.y < baseline_overhead.y - 10.0);
+    }
+
+    #[test]
+    fn font_config_change_destroys_and_rebuilds_canvases() {
+        let state = MockOverlayState::default();
+        let overlay = make_mock_overlay(&state);
+        let mut cfg = LeonidaConfig::default();
+        let mut hud = PengvinHud::new();
+        let mut snap = HudSnapshot::default();
+        snap.radio_caption.visible = true;
+        snap.radio_caption.alpha = 1.0;
+        snap.radio_caption.source = "Breaking news on Vice City FM".into();
+        snap.radio_caption.translated = "罪恶都市电台突发新闻".into();
+
+        hud.render(&overlay, &cfg, &snap, None);
+        let created_after_first = state.create_calls.load(Ordering::Relaxed);
+        assert_eq!(created_after_first, 1);
+        assert_eq!(state.destroy_calls.load(Ordering::Relaxed), 0);
+
+        hud.render(&overlay, &cfg, &snap, None);
+        assert_eq!(
+            state.create_calls.load(Ordering::Relaxed),
+            created_after_first
+        );
+        assert_eq!(state.destroy_calls.load(Ordering::Relaxed), 0);
+
+        cfg.render.native_font_family = Some("LeonidaSub_Custom_Subtitle_Font".into());
+        hud.render(&overlay, &cfg, &snap, None);
+        assert_eq!(state.destroy_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(state.create_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(state.draw_calls.load(Ordering::Relaxed), 3);
+
+        cfg.render.ui_font_family = Some("LeonidaSub_Custom_Ui_Font".into());
+        hud.render(&overlay, &cfg, &snap, None);
+        assert_eq!(state.destroy_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(state.create_calls.load(Ordering::Relaxed), 3);
+        assert_eq!(state.draw_calls.load(Ordering::Relaxed), 4);
     }
 }

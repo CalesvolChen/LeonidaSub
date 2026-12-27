@@ -176,8 +176,15 @@ impl PluginState {
             Arc::clone(&db_notices),
             Arc::clone(&stop_flag),
         );
+        let mut initial_render_config = config.clone();
+        resolve_config_native_font_path(
+            &mut initial_render_config,
+            &config_path,
+            &plugin_dir,
+            &mods_dir,
+        );
         let render_state = Arc::new(Mutex::new(SharedRenderState {
-            config: config.clone(),
+            config: initial_render_config,
             output_size: (0., 0.),
             snapshot: HudSnapshot::default(),
             panel: None,
@@ -695,6 +702,12 @@ impl PluginState {
                 draw_config.render.opacity = 1.0;
             }
         }
+        resolve_config_native_font_path(
+            &mut draw_config,
+            &self.config_path,
+            &self.plugin_dir,
+            &self.mods_dir,
+        );
         let mut shared = self.render_state.lock();
         shared.config = draw_config;
         shared.snapshot = rt.snapshot.clone();
@@ -958,6 +971,50 @@ fn resolve_config_path(base_dir: &Path, plugin_dir: &Path, mods_dir: &Path) -> P
         }
     }
     base_dir.join("LeonidaSub.toml")
+}
+
+fn resolve_native_font_path(
+    path: &Path,
+    config_path: &Path,
+    plugin_dir: &Path,
+    mods_dir: &Path,
+) -> PathBuf {
+    let trimmed = match path.to_str() {
+        Some(s) => Path::new(s.trim()),
+        None => path,
+    };
+    if trimmed.as_os_str().is_empty() || trimmed.is_absolute() {
+        return trimmed.to_path_buf();
+    }
+    for base in [config_path.parent(), Some(plugin_dir), Some(mods_dir)]
+        .into_iter()
+        .flatten()
+    {
+        if base.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = base.join(trimmed);
+        if candidate.exists() {
+            if candidate.is_absolute() {
+                return candidate;
+            }
+            return std::env::current_dir()
+                .map(|cwd| cwd.join(&candidate))
+                .unwrap_or(candidate);
+        }
+    }
+    trimmed.to_path_buf()
+}
+
+fn resolve_config_native_font_path(
+    config: &mut LeonidaConfig,
+    config_path: &Path,
+    plugin_dir: &Path,
+    mods_dir: &Path,
+) {
+    if let Some(path) = config.render.native_font_path.as_mut() {
+        *path = resolve_native_font_path(path, config_path, plugin_dir, mods_dir);
+    }
 }
 
 fn resolve_db_root(
@@ -2647,6 +2704,62 @@ mod tests {
         assert!(!cfg.general.enabled);
         assert_eq!(cfg.general.language, "ru");
         assert_eq!(cfg.general.auto_update, AutoUpdateMode::Off);
+    }
+
+    #[test]
+    fn resolve_native_font_path_prefers_config_dir_then_plugin_then_mods_and_keeps_missing_or_abs()
+    {
+        let root = std::env::temp_dir().join(format!(
+            "leonidasub_pengvin_native_font_path_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let cfg_dir = root.join("config");
+        let plugin_dir = root.join("mods").join("leonidasub");
+        let mods_dir = root.join("mods");
+        std::fs::create_dir_all(cfg_dir.join("fonts")).unwrap();
+        std::fs::create_dir_all(plugin_dir.join("fonts")).unwrap();
+        std::fs::create_dir_all(mods_dir.join("fonts")).unwrap();
+
+        let config_path = cfg_dir.join("LeonidaSub.toml");
+        let cfg_font = cfg_dir.join("fonts").join("sub.ttf");
+        let plugin_font = plugin_dir.join("fonts").join("sub.ttf");
+        let mods_font = mods_dir.join("fonts").join("sub.ttf");
+        std::fs::write(&cfg_font, b"cfg").unwrap();
+        std::fs::write(&plugin_font, b"plugin").unwrap();
+        std::fs::write(&mods_font, b"mods").unwrap();
+
+        let rel = Path::new("fonts/sub.ttf");
+        assert_eq!(
+            resolve_native_font_path(rel, &config_path, &plugin_dir, &mods_dir),
+            cfg_font
+        );
+
+        std::fs::remove_file(&cfg_font).unwrap();
+        assert_eq!(
+            resolve_native_font_path(rel, &config_path, &plugin_dir, &mods_dir),
+            plugin_font
+        );
+
+        std::fs::remove_file(&plugin_font).unwrap();
+        assert_eq!(
+            resolve_native_font_path(rel, &config_path, &plugin_dir, &mods_dir),
+            mods_font
+        );
+
+        std::fs::remove_file(&mods_font).unwrap();
+        assert_eq!(
+            resolve_native_font_path(rel, &config_path, &plugin_dir, &mods_dir),
+            rel
+        );
+
+        let abs = root.join("explicit").join("custom.ttf");
+        assert_eq!(
+            resolve_native_font_path(&abs, &config_path, &plugin_dir, &mods_dir),
+            abs
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
