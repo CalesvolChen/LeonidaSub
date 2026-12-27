@@ -155,13 +155,21 @@ fn status(line: &str, chinese: bool) -> Option<(String, Option<usize>)> {
 }
 
 #[cfg(windows)]
-fn fetch_matching_community_pack(db_dir: &std::path::Path) {
+fn fetch_matching_community_pack(db_dir: &std::path::Path) -> Option<String> {
     let locale = ui_locale();
     if matches!(locale, Locale::En | Locale::ZhHans) {
-        return;
+        return None;
     }
     let code = locale.bcp47().to_string();
-    let _ = leonida_pack::langs::fetch_language_packs(db_dir, &[code], &[], false);
+    match leonida_pack::langs::fetch_language_packs(db_dir, std::slice::from_ref(&code), &[], false)
+    {
+        Ok(_) => None,
+        Err(err) => Some(if zh() {
+            format!("社区语言包（{code}）下载失败：{err:#}")
+        } else {
+            format!("Community language pack ({code}) download failed: {err:#}")
+        }),
+    }
 }
 
 #[cfg(windows)]
@@ -452,18 +460,20 @@ mod win_ui {
 
     fn run_install(target: &Installation, plan: &Plan) -> Result<()> {
         let progress = Progress::default();
-        thread::scope(|scope| -> Result<()> {
+        let pack_warning = thread::scope(|scope| -> Result<Option<String>> {
             let worker = scope.spawn(|| {
                 let result = install::install(target, plan, |line| {
                     if let Some(message) = status(line, zh()) {
                         *progress.message.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
                     }
                 });
-                if result.is_ok() {
-                    fetch_matching_community_pack(&plan.db);
-                }
+                let warning = if result.is_ok() {
+                    fetch_matching_community_pack(&plan.db)
+                } else {
+                    None
+                };
                 progress.done.store(true, Ordering::Release);
-                result
+                result.map(|_| warning)
             });
             dialog(
                 msg(Message::SetupInstallTitle),
@@ -471,12 +481,15 @@ mod win_ui {
                 &[msg(Message::SetupPleaseWait)],
                 Some(&progress),
             )?;
-            worker.join().ok().context("安装线程异常退出")??;
-            Ok(())
+            worker.join().ok().context("安装线程异常退出")?
         })?;
+        let hint = match pack_warning {
+            Some(warn) => format!("{}\n\n{warn}", msg(Message::SetupCompleteHint)),
+            None => msg(Message::SetupCompleteHint).to_string(),
+        };
         dialog(
             msg(Message::SetupComplete),
-            msg(Message::SetupCompleteHint),
+            &hint,
             &[msg(Message::InstallerDone)],
             None,
         )?;

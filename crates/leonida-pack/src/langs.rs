@@ -1,27 +1,31 @@
 use crate::{
     fetch::{locate_central_directory, parse_central_directory, write_decoded_entry},
+    http_agent_builder_for_url, parse_retry_after,
     program::sha256_hex,
     request_error, TempFileGuard,
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
+    thread,
     time::Duration,
 };
 
 pub const UPSTREAM_INDEX_URL: &str =
     "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/latest/download/index.json";
 
-const FALLBACK_INDEX_JSON: &str = include_str!("../translations-index.v1.3.0.json");
+const FALLBACK_INDEX_JSON: &str = include_str!("../translations-index.v1.4.2.json");
 const MAX_CD_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_PACK_ENTRIES: usize = 256;
 const MAX_ENTRY_UNCOMP_SIZE: u64 = 768 * 1024 * 1024;
 const MAX_TOTAL_UNCOMP_SIZE: u64 = 1536 * 1024 * 1024;
 const MAX_BUNDLE_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
 
 struct TempDirGuard(PathBuf);
 
@@ -101,7 +105,7 @@ pub fn load_fallback_index() -> Result<TranslationsIndex> {
 }
 
 pub fn fetch_index() -> Result<(TranslationsIndex, bool)> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = http_agent_builder_for_url(UPSTREAM_INDEX_URL)
         .https_only(true)
         .timeout(Duration::from_secs(10))
         .build();
@@ -158,14 +162,12 @@ fn safe_rel_path(name: &str) -> Result<PathBuf> {
     );
     let normalized = name.replace('\\', "/");
     let mut out = PathBuf::new();
-    let mut first = true;
     for comp in Path::new(&normalized).components() {
         match comp {
             Component::Normal(part) => {
-                if first && part.to_string_lossy().contains(':') {
-                    bail!("drive prefix inside zip archive: {name}");
+                if part.to_string_lossy().contains(':') {
+                    bail!("colon or drive prefix inside zip archive: {name}");
                 }
-                first = false;
                 out.push(part);
             }
             Component::CurDir => {}
@@ -209,6 +211,7 @@ pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<Str
 
     let stage = TempDirGuard::create_in(languages_dir)?;
     let mut staged: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+    let mut seen_paths: BTreeSet<String> = BTreeSet::new();
     let mut total_uncomp: u64 = 0;
 
     for entry in &entries {
@@ -220,6 +223,12 @@ pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<Str
         ensure!(
             !rel.as_os_str().is_empty(),
             "empty relative path after stripping prefix: {}",
+            entry.name
+        );
+        let display = rel.to_string_lossy().replace('\\', "/");
+        ensure!(
+            seen_paths.insert(display.to_ascii_lowercase()),
+            "duplicate entry inside zip archive: {}",
             entry.name
         );
         ensure!(
@@ -240,11 +249,18 @@ pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<Str
         let mut lfh = [0u8; 30];
         file.read_exact(&mut lfh)?;
         ensure!(&lfh[0..4] == b"PK\x03\x04", "invalid ZIP local file header");
-        let fn_len = u16::from_le_bytes([lfh[26], lfh[27]]) as u64;
+        let fn_len = u16::from_le_bytes([lfh[26], lfh[27]]) as usize;
         let ex_len = u16::from_le_bytes([lfh[28], lfh[29]]) as u64;
+        let mut lfh_name = vec![0u8; fn_len];
+        file.read_exact(&mut lfh_name)?;
+        ensure!(
+            lfh_name == entry.name.as_bytes(),
+            "ZIP local header filename mismatch for {}",
+            entry.name
+        );
         let data_off = entry
             .lfh_offset
-            .checked_add(30 + fn_len + ex_len)
+            .checked_add(30 + fn_len as u64 + ex_len)
             .context("ZIP data offset overflow")?;
         ensure!(
             data_off
@@ -272,17 +288,57 @@ pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<Str
         drop(out_file);
 
         let final_dst = languages_dir.join(&rel);
-        let display = rel.to_string_lossy().replace('\\', "/");
         staged.push((stage_dst, final_dst, display));
     }
 
+    let tx_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut committed: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(staged.len());
     let mut extracted = Vec::with_capacity(staged.len());
-    for (stage_dst, final_dst, display) in staged {
-        if let Some(parent) = final_dst.parent() {
-            fs::create_dir_all(parent)?;
+    let commit_result: Result<()> = (|| {
+        for (stage_dst, final_dst, display) in &staged {
+            if let Some(parent) = final_dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let backup = if final_dst.exists() {
+                let bak = final_dst.with_file_name(format!(
+                    "{}.bak_{}_{tx_id}",
+                    final_dst
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file"),
+                    std::process::id()
+                ));
+                fs::rename(final_dst, &bak)
+                    .with_context(|| format!("backing up {}", final_dst.display()))?;
+                Some(bak)
+            } else {
+                None
+            };
+            committed.push((final_dst.clone(), backup));
+            fs::rename(stage_dst, final_dst)
+                .with_context(|| format!("installing {}", final_dst.display()))?;
+            extracted.push(display.clone());
         }
-        fs::rename(&stage_dst, &final_dst)?;
-        extracted.push(display);
+        Ok(())
+    })();
+
+    if let Err(err) = commit_result {
+        for (final_dst, backup) in committed.iter().rev() {
+            let _ = match backup {
+                Some(bak) => fs::rename(bak, final_dst),
+                None => fs::remove_file(final_dst),
+            };
+        }
+        return Err(err);
+    }
+
+    for (_, backup) in committed {
+        if let Some(bak) = backup {
+            let _ = fs::remove_file(bak);
+        }
     }
     Ok(extracted)
 }
@@ -424,29 +480,72 @@ fn download_bundle(
     fs::create_dir_all(dst_db_dir)?;
     let dst = dst_db_dir.join(&bundle.filename);
     let (guard, mut file) = TempFileGuard::create(&dst)?;
-    let agent = ureq::AgentBuilder::new()
+    let agent = http_agent_builder_for_url(&bundle.url)
         .https_only(true)
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(60))
         .build();
-    let resp = agent
-        .get(&bundle.url)
-        .set(
-            "User-Agent",
-            concat!("LeonidaSub/", env!("CARGO_PKG_VERSION")),
-        )
-        .call()
-        .map_err(request_error)
+    let mut last_err = None;
+    let mut resp_opt = None;
+    for attempt in 0..MAX_DOWNLOAD_ATTEMPTS {
+        match agent
+            .get(&bundle.url)
+            .set(
+                "User-Agent",
+                concat!("LeonidaSub/", env!("CARGO_PKG_VERSION")),
+            )
+            .call()
+        {
+            Ok(resp) => {
+                resp_opt = Some(resp);
+                break;
+            }
+            Err(ureq::Error::Status(code @ (403 | 429), resp))
+                if attempt + 1 < MAX_DOWNLOAD_ATTEMPTS =>
+            {
+                let wait = parse_retry_after(resp.header("Retry-After"), 30)
+                    .unwrap_or_else(|| Duration::from_secs(1u64 << attempt));
+                last_err = Some(anyhow::anyhow!("HTTP {code}"));
+                thread::sleep(wait);
+            }
+            Err(err) => {
+                return Err(request_error(err))
+                    .with_context(|| format!("downloading {}", bundle.filename));
+            }
+        }
+    }
+    let resp = resp_opt
+        .ok_or_else(|| last_err.unwrap_or_else(|| anyhow::anyhow!("download failed")))
         .with_context(|| format!("downloading {}", bundle.filename))?;
+
     let mut reader = resp.into_reader().take(MAX_BUNDLE_DOWNLOAD_BYTES + 1);
-    let mut buf = Vec::new();
-    reader.read_to_end(&mut buf)?;
-    ensure!(
-        (buf.len() as u64) <= MAX_BUNDLE_DOWNLOAD_BYTES,
-        "downloaded bundle {} exceeds maximum allowed size ({MAX_BUNDLE_DOWNLOAD_BYTES} bytes)",
-        bundle.filename
-    );
-    let digest = sha256_hex(&buf);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        ensure!(
+            total <= MAX_BUNDLE_DOWNLOAD_BYTES,
+            "downloaded bundle {} exceeds maximum allowed size ({MAX_BUNDLE_DOWNLOAD_BYTES} bytes)",
+            bundle.filename
+        );
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n])?;
+    }
+    file.flush()?;
+    drop(file);
+    let digest = {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(64);
+        for byte in hasher.finalize() {
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    };
     ensure!(
         digest.eq_ignore_ascii_case(&bundle.sha256),
         "SHA-256 mismatch for {}: expected {}, got {}",
@@ -454,8 +553,6 @@ fn download_bundle(
         bundle.sha256,
         digest
     );
-    io::Write::write_all(&mut file, &buf)?;
-    drop(file);
     let path = guard.0.clone();
     Ok((path, "downloaded".to_string(), Some(guard)))
 }
@@ -548,10 +645,25 @@ mod tests {
     fn bundled_translations_index_parses_and_has_known_locales() {
         let index = load_fallback_index().unwrap();
         assert_eq!(index.schema_version, 1);
-        assert_eq!(index.release_tag, "v1.3.0");
+        assert_eq!(index.release_tag, "v1.4.2");
         assert!(find_bundle_for_locale(&index, "ko").is_some());
         assert!(find_bundle_for_locale(&index, "ru").is_some());
         assert!(find_bundle_for_locale(&index, "zh-Hant").is_some());
+        let ru_channels: Vec<_> = index
+            .packs
+            .iter()
+            .filter(|p| p.locale == "ru")
+            .map(|p| p.resource_id.as_str())
+            .collect();
+        assert_eq!(ru_channels.len(), 4, "ru channels: {ru_channels:?}");
+        for loc in ["zh-Hans", "zh-Hant"] {
+            let music = index
+                .packs
+                .iter()
+                .find(|p| p.locale == loc && p.resource_id == "music")
+                .unwrap_or_else(|| panic!("missing music pack for {loc}"));
+            assert_eq!(music.coverage.total, 36_213, "{loc} music total");
+        }
     }
 
     #[test]
@@ -560,6 +672,7 @@ mod tests {
         assert!(safe_rel_path("/etc/passwd").is_err());
         assert!(safe_rel_path("\\windows\\system32").is_err());
         assert!(safe_rel_path("C:/evil.sqlite").is_err());
+        assert!(safe_rel_path("ko/radio.sqlite:ads").is_err());
         assert!(safe_rel_path("ko/bad\0.sqlite").is_err());
         assert_eq!(
             safe_rel_path("ko/radio.sqlite").unwrap(),

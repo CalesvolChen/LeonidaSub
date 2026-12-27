@@ -7,11 +7,13 @@ use crate::fetch::{
 use crate::program::{self, parse_semver, Snapshot, RECEIPT};
 use crate::TempFileGuard;
 use anyhow::{bail, Context, Result};
+use flate2::read::GzDecoder;
 use std::fs::{self, File};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[derive(Debug)]
 pub(super) enum InstallOutcome {
     Updated { restart_required: bool },
     Skipped { detail: String },
@@ -32,6 +34,18 @@ pub(super) fn install_windows_archive(
     auto_mode: bool,
     quiet: bool,
 ) -> Result<InstallOutcome> {
+    fs::create_dir_all(mods_dir)?;
+    let _lock = program::lock(mods_dir)?;
+    install_windows_archive_locked(mods_dir, zip_bytes, version, auto_mode, quiet)
+}
+
+pub(super) fn install_windows_archive_locked(
+    mods_dir: &Path,
+    zip_bytes: &[u8],
+    version: &str,
+    auto_mode: bool,
+    quiet: bool,
+) -> Result<InstallOutcome> {
     let (cd_off, cd_size) = locate_central_directory(zip_bytes)?;
     let cd_start = usize::try_from(cd_off).context("ZIP central directory offset overflow")?;
     let cd_len = usize::try_from(cd_size).context("ZIP central directory size overflow")?;
@@ -42,8 +56,6 @@ pub(super) fn install_windows_archive(
         .get(cd_start..cd_end)
         .context("ZIP central directory out of bounds")?;
     let entries = parse_central_directory(cd_slice)?;
-    fs::create_dir_all(mods_dir)?;
-    let _lock = program::lock(mods_dir)?;
     let before = Snapshot::read(mods_dir)?;
     let mut next = before.recorded.clone();
     if let Some(installed) = &before.version {
@@ -209,7 +221,19 @@ fn stage_receipt(
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn install_macos_archive(
+    mods_dir: &Path,
+    zip_bytes: &[u8],
+    version: &str,
+    quiet: bool,
+) -> Result<InstallOutcome> {
+    fs::create_dir_all(mods_dir)?;
+    let _lock = program::lock(mods_dir)?;
+    install_macos_archive_locked(mods_dir, zip_bytes, version, quiet)
+}
+
+pub(super) fn install_macos_archive_locked(
     mods_dir: &Path,
     zip_bytes: &[u8],
     version: &str,
@@ -225,8 +249,7 @@ pub(super) fn install_macos_archive(
         .get(cd_start..cd_end)
         .context("ZIP central directory out of bounds")?;
     let entries = parse_central_directory(cd_slice)?;
-    fs::create_dir_all(mods_dir)?;
-    let _lock = program::lock(mods_dir)?;
+    let before = Snapshot::read(mods_dir)?;
     check_no_downgrade(mods_dir, version)?;
 
     let id = transaction_id()?;
@@ -267,7 +290,13 @@ pub(super) fn install_macos_archive(
             set_executable_if_unix(&guard.0)?;
         }
         if name != "LeonidaSub.toml" {
-            recorded.insert(name.to_owned(), program::digest(&guard.0)?);
+            let hash = program::digest(&guard.0)?;
+            if before.version.is_some() && before.changed(name, Some(&hash)) {
+                bail!(
+                    "Local changes in {name}. Move the file out of the mods folder or run Setup --repair --save-changes before updating."
+                );
+            }
+            recorded.insert(name.to_owned(), hash);
         }
         staged.push((dst, guard));
     }
@@ -275,8 +304,248 @@ pub(super) fn install_macos_archive(
         bail!("macOS release archive is missing LeonidaSub.asi");
     }
     stage_receipt(mods_dir, &id, version, &recorded, &mut staged)?;
+    before.recheck(mods_dir)?;
     let restart_required = replace_staged_inner(staged, &id, None, quiet)?;
     Ok(InstallOutcome::Updated { restart_required })
+}
+
+fn parse_tar_octal(field: &[u8]) -> Result<u64> {
+    if field.first().is_some_and(|&b| b & 0x80 != 0) {
+        bail!("base-256 tar numeric encoding is not supported");
+    }
+    let trimmed = field
+        .iter()
+        .copied()
+        .take_while(|&b| b != 0)
+        .collect::<Vec<_>>();
+    let s = std::str::from_utf8(&trimmed)
+        .context("non-UTF-8 octal field in tar header")?
+        .trim();
+    if s.is_empty() {
+        return Ok(0);
+    }
+    if !s.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+        bail!("invalid octal field in tar header: {s:?}");
+    }
+    u64::from_str_radix(s, 8).with_context(|| format!("invalid octal field in tar header: {s:?}"))
+}
+
+fn verify_tar_header_checksum(header: &[u8; 512]) -> Result<()> {
+    let field = &header[148..156];
+    let trimmed = field
+        .iter()
+        .copied()
+        .take_while(|&b| b != 0)
+        .collect::<Vec<_>>();
+    let s = std::str::from_utf8(&trimmed)
+        .context("non-UTF-8 checksum in tar header")?
+        .trim();
+    if s.is_empty() {
+        bail!("missing tar header checksum");
+    }
+    let expected = parse_tar_octal(field)?;
+    let mut unsigned_sum: u64 = 0;
+    let mut signed_sum: i64 = 0;
+    for (i, &b) in header.iter().enumerate() {
+        let byte = if (148..156).contains(&i) { b' ' } else { b };
+        unsigned_sum += u64::from(byte);
+        signed_sum += i64::from(byte as i8);
+    }
+    let signed_matches = signed_sum >= 0 && expected == signed_sum as u64;
+    if expected != unsigned_sum && !signed_matches {
+        bail!("invalid tar header checksum");
+    }
+    Ok(())
+}
+
+fn parse_pax_extended_header(data: &[u8]) -> Result<Option<String>> {
+    let mut pos = 0usize;
+    let mut pax_path = None;
+    while pos < data.len() {
+        let rest = &data[pos..];
+        let Some(sp) = rest.iter().position(|&b| b == b' ') else {
+            bail!("malformed PAX extended header record");
+        };
+        let len_str =
+            std::str::from_utf8(&rest[..sp]).context("non-UTF-8 length in PAX extended header")?;
+        if len_str.is_empty() || !len_str.bytes().all(|b| b.is_ascii_digit()) {
+            bail!("invalid length in PAX extended header: {len_str:?}");
+        }
+        let rec_len: usize = len_str
+            .parse()
+            .with_context(|| format!("invalid length in PAX extended header: {len_str:?}"))?;
+        if rec_len <= sp + 2 {
+            bail!("truncated PAX extended header record");
+        }
+        let end = pos
+            .checked_add(rec_len)
+            .context("PAX extended header length overflow")?;
+        if end > data.len() {
+            bail!("truncated PAX extended header payload");
+        }
+        let record = &data[pos..end];
+        if record.last() != Some(&b'\n') {
+            bail!("PAX extended header record missing trailing newline");
+        }
+        let body = &record[sp + 1..rec_len - 1];
+        let Some(eq) = body.iter().position(|&b| b == b'=') else {
+            bail!("PAX extended header record missing '='");
+        };
+        let key =
+            std::str::from_utf8(&body[..eq]).context("non-UTF-8 key in PAX extended header")?;
+        let val = &body[eq + 1..];
+        match key {
+            "linkpath" => bail!("refusing PAX linkpath in release archive"),
+            "size" => bail!("refusing PAX size override in release archive"),
+            "path" => {
+                let path =
+                    std::str::from_utf8(val).context("non-UTF-8 path in PAX extended header")?;
+                pax_path = Some(path.to_owned());
+            }
+            _ => {}
+        }
+        pos = end;
+    }
+    Ok(pax_path)
+}
+
+fn validate_tar_entry_path(name: &str) -> Result<()> {
+    if name.contains('\0') {
+        bail!("NUL byte in tar archive path");
+    }
+    if name.starts_with('/') || name.starts_with('\\') {
+        bail!("absolute path in tar archive: {name}");
+    }
+    let normalized = name.replace('\\', "/");
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(part) => {
+                if part.to_string_lossy().contains(':') {
+                    bail!("colon or drive prefix in tar archive: {name}");
+                }
+            }
+            Component::CurDir => {}
+            _ => bail!("unsafe path traversal in tar archive: {name}"),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_tar_gz(tar_bytes: &[u8]) -> Result<()> {
+    const MAX_TOTAL_TAR_BYTES: u64 = 512 * 1024 * 1024;
+    let mut decoder = GzDecoder::new(tar_bytes);
+    let mut header = [0u8; 512];
+    let mut total_uncomp: u64 = 0;
+    let mut long_name: Option<String> = None;
+    let mut pax_path: Option<String> = None;
+    let mut skip_buf = [0u8; 8192];
+
+    loop {
+        match decoder.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e).context("reading tar.gz header"),
+        }
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        verify_tar_header_checksum(&header)?;
+        let typeflag = header[156];
+        let size = parse_tar_octal(&header[124..136])?;
+        total_uncomp = total_uncomp
+            .checked_add(size)
+            .context("tar archive size overflow")?;
+        if total_uncomp > MAX_TOTAL_TAR_BYTES {
+            bail!("tar archive exceeds maximum allowed uncompressed size");
+        }
+        let padded = size
+            .checked_add((512 - (size % 512)) % 512)
+            .context("tar entry padding overflow")?;
+
+        if typeflag == b'L' {
+            if size > 64 * 1024 {
+                bail!("GNU longname entry too large in tar archive");
+            }
+            let mut name_bytes = vec![0u8; size as usize];
+            decoder.read_exact(&mut name_bytes)?;
+            let rem = padded - size;
+            if rem > 0 {
+                let mut pad = vec![0u8; rem as usize];
+                decoder.read_exact(&mut pad)?;
+            }
+            while name_bytes.last() == Some(&0) {
+                name_bytes.pop();
+            }
+            long_name = Some(
+                String::from_utf8(name_bytes).context("non-UTF-8 GNU longname in tar archive")?,
+            );
+            continue;
+        }
+
+        if typeflag == b'x' {
+            if size > 64 * 1024 {
+                bail!("PAX extended header too large in tar archive");
+            }
+            let mut pax_bytes = vec![0u8; size as usize];
+            decoder.read_exact(&mut pax_bytes)?;
+            let rem = padded - size;
+            if rem > 0 {
+                let mut pad = vec![0u8; rem as usize];
+                decoder.read_exact(&mut pad)?;
+            }
+            if let Some(p) = parse_pax_extended_header(&pax_bytes)? {
+                pax_path = Some(p);
+            }
+            continue;
+        }
+
+        if typeflag == b'g' {
+            bail!("refusing global PAX header in release archive");
+        }
+
+        let pax = pax_path.take();
+        let ln = long_name.take();
+        let name = if let Some(p) = pax {
+            p
+        } else if let Some(l) = ln {
+            l
+        } else {
+            let raw_name = header[..100]
+                .iter()
+                .copied()
+                .take_while(|&b| b != 0)
+                .collect::<Vec<_>>();
+            let base =
+                String::from_utf8(raw_name).context("non-UTF-8 entry name in tar archive")?;
+            let raw_prefix = header[345..500]
+                .iter()
+                .copied()
+                .take_while(|&b| b != 0)
+                .collect::<Vec<_>>();
+            if raw_prefix.is_empty() {
+                base
+            } else {
+                let prefix = String::from_utf8(raw_prefix)
+                    .context("non-UTF-8 entry prefix in tar archive")?;
+                format!("{prefix}/{base}")
+            }
+        };
+
+        match typeflag {
+            0 | b'0' | b'5' => validate_tar_entry_path(&name)?,
+            b'1' => bail!("refusing hardlink in release archive: {name}"),
+            b'2' => bail!("refusing symlink in release archive: {name}"),
+            other => bail!("refusing unsupported tar entry type {other:?}: {name}"),
+        }
+
+        let mut remaining = padded;
+        while remaining > 0 {
+            let chunk = remaining.min(skip_buf.len() as u64) as usize;
+            decoder.read_exact(&mut skip_buf[..chunk])?;
+            remaining -= chunk as u64;
+        }
+    }
+    Ok(())
 }
 
 fn reject_symlinks_in_tree(dir: &Path) -> Result<()> {
@@ -316,6 +585,7 @@ fn stage_copied_file(src: &Path, dst: &Path, id: &str, executable: bool) -> Resu
     Ok(guard)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn install_linux_tar_gz(
     mods_dir: &Path,
     tar_bytes: &[u8],
@@ -324,6 +594,17 @@ pub(super) fn install_linux_tar_gz(
 ) -> Result<InstallOutcome> {
     fs::create_dir_all(mods_dir)?;
     let _lock = program::lock(mods_dir)?;
+    install_linux_tar_gz_locked(mods_dir, tar_bytes, version, quiet)
+}
+
+pub(super) fn install_linux_tar_gz_locked(
+    mods_dir: &Path,
+    tar_bytes: &[u8],
+    version: &str,
+    quiet: bool,
+) -> Result<InstallOutcome> {
+    validate_tar_gz(tar_bytes)?;
+    let before = Snapshot::read(mods_dir)?;
     check_no_downgrade(mods_dir, version)?;
     let id = transaction_id()?;
 
@@ -394,7 +675,13 @@ pub(super) fn install_linux_tar_gz(
                         discovery::PENGVIN_LIBRARY
                     )
                 };
-                recorded.insert(key, program::digest(&guard.0)?);
+                let hash = program::digest(&guard.0)?;
+                if before.version.is_some() && before.changed(&key, Some(&hash)) {
+                    bail!(
+                        "Local changes in {key}. Move the file out of the mods folder or run Setup --repair --save-changes before updating."
+                    );
+                }
+                recorded.insert(key, hash);
                 staged.push((dst, guard));
                 plugin_staged = true;
             }
@@ -425,7 +712,13 @@ pub(super) fn install_linux_tar_gz(
         if is_regular_file(&asi_src)? {
             let dst = plugin_dest_for_mods(mods_dir);
             let guard = stage_copied_file(&asi_src, &dst, &id, false)?;
-            recorded.insert("LeonidaSub.asi".to_owned(), program::digest(&guard.0)?);
+            let hash = program::digest(&guard.0)?;
+            if before.version.is_some() && before.changed("LeonidaSub.asi", Some(&hash)) {
+                bail!(
+                    "Local changes in LeonidaSub.asi. Move the file out of the mods folder or run Setup --repair --save-changes before updating."
+                );
+            }
+            recorded.insert("LeonidaSub.asi".to_owned(), hash);
             staged.push((dst, guard));
             plugin_staged = true;
         }
@@ -453,16 +746,26 @@ pub(super) fn install_linux_tar_gz(
         if name == "leonidasub-pack" && pengvin_target && pengvin_dir != mods_dir {
             let nested_dst = pengvin_dir.join(name);
             let nested_guard = stage_copied_file(&src, &nested_dst, &id, true)?;
-            recorded.insert(
-                format!("{}/{name}", discovery::PENGVIN_MOD_ID),
-                program::digest(&nested_guard.0)?,
-            );
+            let nested_key = format!("{}/{name}", discovery::PENGVIN_MOD_ID);
+            let nested_hash = program::digest(&nested_guard.0)?;
+            if before.version.is_some() && before.changed(&nested_key, Some(&nested_hash)) {
+                bail!(
+                    "Local changes in {nested_key}. Move the file out of the mods folder or run Setup --repair --save-changes before updating."
+                );
+            }
+            recorded.insert(nested_key, nested_hash);
             staged.push((nested_dst, nested_guard));
 
             let root_dst = mods_dir.join(name);
             if program::exists(&root_dst, false)? {
                 let root_guard = stage_copied_file(&src, &root_dst, &id, true)?;
-                recorded.insert(name.to_owned(), program::digest(&root_guard.0)?);
+                let root_hash = program::digest(&root_guard.0)?;
+                if before.version.is_some() && before.changed(name, Some(&root_hash)) {
+                    bail!(
+                        "Local changes in {name}. Move the file out of the mods folder or run Setup --repair --save-changes before updating."
+                    );
+                }
+                recorded.insert(name.to_owned(), root_hash);
                 staged.push((root_dst, root_guard));
             }
             continue;
@@ -476,12 +779,19 @@ pub(super) fn install_linux_tar_gz(
         }
         let guard = stage_copied_file(&src, &dst, &id, name == "leonidasub-pack")?;
         if name != "LeonidaSub.toml" {
-            recorded.insert(name.to_owned(), program::digest(&guard.0)?);
+            let hash = program::digest(&guard.0)?;
+            if before.version.is_some() && before.changed(name, Some(&hash)) {
+                bail!(
+                    "Local changes in {name}. Move the file out of the mods folder or run Setup --repair --save-changes before updating."
+                );
+            }
+            recorded.insert(name.to_owned(), hash);
         }
         staged.push((dst, guard));
     }
 
     stage_receipt(mods_dir, &id, version, &recorded, &mut staged)?;
+    before.recheck(mods_dir)?;
     let restart_required = replace_staged_inner(staged, &id, None, quiet)?;
     Ok(InstallOutcome::Updated { restart_required })
 }

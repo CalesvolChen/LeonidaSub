@@ -31,20 +31,29 @@ require_cmd() {
     fi
 }
 
+is_sha256() {
+    case "$1" in
+        *[!0-9a-f]*|'') return 1 ;;
+    esac
+    [ "${#1}" -eq 64 ]
+}
+
 verify_sha256() {
     file="$1"
     sums="$2"
     asset="$3"
-    expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$sums" | tr 'A-F' 'a-f')"
+    expected="$(awk -v name="$asset" '{ sub(/\r$/, ""); if ($2 == name || $2 == "*" name) { print $1; exit } }' "$sums" | tr -d '\r' | tr 'A-F' 'a-f')"
     [ -n "$expected" ] || { echo "Checksum entry missing for $asset" >&2; exit 1; }
+    is_sha256 "$expected" || { echo "Invalid SHA-256 format for $asset in checksum file" >&2; exit 1; }
     if command -v sha256sum >/dev/null 2>&1; then
-        actual="$(sha256sum "$file" | awk '{print $1}' | tr 'A-F' 'a-f')"
+        actual="$(sha256sum "$file" | awk '{print $1}' | tr -d '\r' | tr 'A-F' 'a-f')"
     elif command -v shasum >/dev/null 2>&1; then
-        actual="$(shasum -a 256 "$file" | awk '{print $1}' | tr 'A-F' 'a-f')"
+        actual="$(shasum -a 256 "$file" | awk '{print $1}' | tr -d '\r' | tr 'A-F' 'a-f')"
     else
         echo "Neither sha256sum nor shasum found; cannot verify download." >&2
         exit 1
     fi
+    is_sha256 "$actual" || { echo "Invalid computed SHA-256 for $asset" >&2; exit 1; }
     [ "$actual" = "$expected" ] || { echo "SHA-256 mismatch for $asset" >&2; exit 1; }
 }
 
@@ -59,17 +68,35 @@ while [ $# -gt 0 ]; do
             case "$1" in -*) echo "Invalid value for --lang: $1" >&2; exit 2 ;; esac
             LANGS="$1"
             ;;
+        --lang=*)
+            val="${1#--lang=}"
+            [ -n "$val" ] || { echo "Missing value for --lang" >&2; exit 2; }
+            case "$val" in -*) echo "Invalid value for --lang: $val" >&2; exit 2 ;; esac
+            LANGS="$val"
+            ;;
         --prefix)
             shift
             [ $# -gt 0 ] && [ -n "$1" ] || { echo "Missing value for --prefix" >&2; exit 2; }
             case "$1" in -*) echo "Invalid value for --prefix: $1" >&2; exit 2 ;; esac
             PREFIX="$1"
             ;;
+        --prefix=*)
+            val="${1#--prefix=}"
+            [ -n "$val" ] || { echo "Missing value for --prefix" >&2; exit 2; }
+            case "$val" in -*) echo "Invalid value for --prefix: $val" >&2; exit 2 ;; esac
+            PREFIX="$val"
+            ;;
         --mods-folder)
             shift
             [ $# -gt 0 ] && [ -n "$1" ] || { echo "Missing value for --mods-folder" >&2; exit 2; }
             case "$1" in -*) echo "Invalid value for --mods-folder: $1" >&2; exit 2 ;; esac
             MODS_FOLDER="$1"
+            ;;
+        --mods-folder=*)
+            val="${1#--mods-folder=}"
+            [ -n "$val" ] || { echo "Missing value for --mods-folder" >&2; exit 2; }
+            case "$val" in -*) echo "Invalid value for --mods-folder: $val" >&2; exit 2 ;; esac
+            MODS_FOLDER="$val"
             ;;
         -h|--help)
             usage
@@ -118,8 +145,8 @@ if [ -z "$PACK_BIN" ]; then
         Linux:x86_64)
             require_cmd tar
             ASSET="LeonidaSub-linux-x64.tar.gz"
-            curl -fsSL "${BASE_URL}/${ASSET}" -o "$TMP_DIR/$ASSET"
-            curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "$SUMS_FILE"
+            curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 2 "${BASE_URL}/${ASSET}" -o "$TMP_DIR/$ASSET"
+            curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 2 "${BASE_URL}/SHA256SUMS.txt" -o "$SUMS_FILE"
             verify_sha256 "$TMP_DIR/$ASSET" "$SUMS_FILE" "$ASSET"
             tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR"
             PACK_BIN="$TMP_DIR/leonidasub-pack"
@@ -127,8 +154,8 @@ if [ -z "$PACK_BIN" ]; then
         Darwin:arm64|Darwin:aarch64)
             require_cmd unzip
             ASSET="LeonidaSub-macos-arm64.zip"
-            curl -fsSL "${BASE_URL}/${ASSET}" -o "$TMP_DIR/$ASSET"
-            curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "$SUMS_FILE"
+            curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 2 "${BASE_URL}/${ASSET}" -o "$TMP_DIR/$ASSET"
+            curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 2 "${BASE_URL}/SHA256SUMS.txt" -o "$SUMS_FILE"
             verify_sha256 "$TMP_DIR/$ASSET" "$SUMS_FILE" "$ASSET"
             unzip -q "$TMP_DIR/$ASSET" -d "$TMP_DIR"
             PACK_BIN="$TMP_DIR/leonidasub-pack"

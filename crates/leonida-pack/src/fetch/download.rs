@@ -1,5 +1,5 @@
 use super::ZipCdEntry;
-use crate::{request_error, TempFileGuard};
+use crate::{http_agent_builder_for_url, parse_retry_after, request_error, TempFileGuard};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -274,10 +274,13 @@ impl Part<'_> {
                 drop(progress);
                 thread::sleep(Duration::from_millis(350 * attempt as u64));
             }
-            let result = self.request(client, url, &mut received);
+            let (result, retry_wait) = self.request(client, url, &mut received);
             if result.is_ok() || attempt + 1 == urls.len() {
                 return result
                     .with_context(|| format!("{} at byte {}", self.archive.asset, self.offset));
+            }
+            if let Some(wait) = retry_wait {
+                thread::sleep(wait);
             }
             if received == self.output.len() {
                 let mut progress = client.progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -288,27 +291,52 @@ impl Part<'_> {
         bail!("no download URLs configured for {}", self.archive.asset)
     }
 
-    fn request(&mut self, client: &Client, url: &str, received: &mut usize) -> Result<()> {
-        ensure!(!self.output.is_empty(), "empty download chunk");
+    fn request(
+        &mut self,
+        client: &Client,
+        url: &str,
+        received: &mut usize,
+    ) -> (Result<()>, Option<Duration>) {
+        if self.output.is_empty() {
+            return (Err(anyhow::anyhow!("empty download chunk")), None);
+        }
         let start = self.offset + *received as u64;
-        let end = self
+        let end = match self
             .offset
             .checked_add(self.output.len() as u64 - 1)
-            .context("download range overflow")?;
-        let response = client
+            .context("download range overflow")
+        {
+            Ok(v) => v,
+            Err(e) => return (Err(e), None),
+        };
+        let response = match client
             .agent
             .get(url)
             .set("Accept", "application/octet-stream")
             .set("Accept-Encoding", "identity")
             .set("Range", &format!("bytes={start}-{end}"))
             .call()
-            .map_err(request_error)?;
-        validate_range(&response, start, end, self.archive.size)?;
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code @ (403 | 429), resp)) => {
+                let wait = parse_retry_after(resp.header("Retry-After"), 30);
+                return (Err(anyhow::anyhow!("HTTP {code}")), wait);
+            }
+            Err(err) => return (Err(request_error(err)), None),
+        };
+        if let Err(e) = validate_range(&response, start, end, self.archive.size) {
+            return (Err(e), None);
+        }
         let redirect = response.get_url().to_owned();
         let mut reader = response.into_reader();
         while *received < self.output.len() {
-            let count = reader.read(&mut self.output[*received..])?;
-            ensure!(count > 0, "truncated range");
+            let count = match reader.read(&mut self.output[*received..]) {
+                Ok(n) => n,
+                Err(e) => return (Err(e.into()), None),
+            };
+            if count == 0 {
+                return (Err(anyhow::anyhow!("truncated range")), None);
+            }
             *received += count;
             client
                 .progress
@@ -316,14 +344,20 @@ impl Part<'_> {
                 .unwrap_or_else(|e| e.into_inner())
                 .record(count, false);
         }
-        ensure!(reader.read(&mut [0])? == 0, "oversized range");
-        ensure!(self.valid(), "SHA-256 mismatch");
+        match reader.read(&mut [0]) {
+            Ok(0) => {}
+            Ok(_) => return (Err(anyhow::anyhow!("oversized range")), None),
+            Err(e) => return (Err(e.into()), None),
+        }
+        if !self.valid() {
+            return (Err(anyhow::anyhow!("SHA-256 mismatch")), None);
+        }
         *self
             .archive
             .redirect
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(redirect);
-        Ok(())
+        (Ok(()), None)
     }
 }
 
@@ -355,7 +389,7 @@ pub(super) fn fetch(
     }
     let now = Instant::now();
     let client = Client {
-        agent: ureq::AgentBuilder::new()
+        agent: http_agent_builder_for_url(&format!("https://github.com/{REPO}"))
             .https_only(true)
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(25))

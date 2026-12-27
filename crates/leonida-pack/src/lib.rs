@@ -26,6 +26,128 @@ impl std::fmt::Display for JsonReportedError {
 
 impl std::error::Error for JsonReportedError {}
 
+fn parse_url_scheme_host(url: &str) -> Option<(&str, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(inner) = hostport.strip_prefix('[') {
+        inner.split(']').next()?
+    } else {
+        hostport.split_once(':').map_or(hostport, |(h, _)| h)
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1") || h.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+        return ip.is_loopback();
+    }
+    if let Ok(ip) = h.parse::<std::net::Ipv6Addr>() {
+        return ip.is_loopback();
+    }
+    false
+}
+
+fn should_bypass_proxy(url: &str, no_proxy: Option<&str>) -> bool {
+    let Some((_, host)) = parse_url_scheme_host(url) else {
+        return false;
+    };
+    if is_loopback_host(&host) {
+        return true;
+    }
+    let Some(list) = no_proxy else {
+        return false;
+    };
+    for raw in list.split(',') {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        let entry_host = if let Some(inner) = entry.strip_prefix('[') {
+            inner.split(']').next().unwrap_or("")
+        } else if entry.matches(':').count() == 1 {
+            entry.split_once(':').map_or(entry, |(h, _)| h)
+        } else {
+            entry
+        };
+        let pattern = entry_host
+            .trim_start_matches('.')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if pattern.is_empty() {
+            continue;
+        }
+        if host == pattern || host.ends_with(&format!(".{pattern}")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn resolve_proxy_for_url(url: &str, env_get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let no_proxy = env_get("NO_PROXY")
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| env_get("no_proxy").filter(|v| !v.trim().is_empty()));
+    if should_bypass_proxy(url, no_proxy.as_deref()) {
+        return None;
+    }
+    let is_plain_http =
+        parse_url_scheme_host(url).is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"));
+    let vars: &[&str] = if is_plain_http {
+        &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+    } else {
+        &[
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ]
+    };
+    for var in vars {
+        if let Some(val) = env_get(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn http_agent_builder_for_url(url: &str) -> ureq::AgentBuilder {
+    let mut builder = ureq::AgentBuilder::new();
+    if let Some(proxy_url) = resolve_proxy_for_url(url, |k| env::var(k).ok()) {
+        if let Ok(proxy) = ureq::Proxy::new(&proxy_url) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder
+}
+
+pub(crate) fn parse_retry_after(
+    header: Option<&str>,
+    max_secs: u64,
+) -> Option<std::time::Duration> {
+    let secs = header?.trim().parse::<u64>().ok()?;
+    Some(std::time::Duration::from_secs(secs.min(max_secs)))
+}
+
 pub(crate) fn request_error(err: ureq::Error) -> anyhow::Error {
     // Redirects to GitHub's release CDN include short-lived signatures.
     match err {
@@ -585,5 +707,59 @@ mod tests {
 
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn proxy_resolution_bypasses_loopback_and_no_proxy_and_matches_scheme() {
+        let env_map = |vars: &[(&str, &str)]| {
+            let map: std::collections::HashMap<String, String> = vars
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            move |k: &str| map.get(k).cloned()
+        };
+
+        let clash = env_map(&[
+            ("HTTPS_PROXY", "http://127.0.0.1:7897"),
+            ("HTTP_PROXY", "http://127.0.0.1:7898"),
+            ("NO_PROXY", ".internal.local,api.example.com:8443"),
+        ]);
+
+        // Loopback targets always bypass proxy even without NO_PROXY.
+        for url in [
+            "http://127.0.0.1:8080/latest",
+            "https://127.0.0.1:8443/latest",
+            "http://localhost:9000/test",
+            "http://[::1]:8080/latest",
+        ] {
+            assert_eq!(resolve_proxy_for_url(url, &clash), None, "{url}");
+        }
+
+        // NO_PROXY exact and suffix matches bypass proxy.
+        assert_eq!(
+            resolve_proxy_for_url("https://api.example.com/v1", &clash),
+            None
+        );
+        assert_eq!(
+            resolve_proxy_for_url("https://sub.internal.local/file", &clash),
+            None
+        );
+
+        // Scheme-appropriate proxy selection for external URLs.
+        assert_eq!(
+            resolve_proxy_for_url("https://github.com/Rakanrkk/LeonidaSub", &clash).as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            resolve_proxy_for_url("http://example.org/file", &clash).as_deref(),
+            Some("http://127.0.0.1:7898")
+        );
+
+        // Wildcard NO_PROXY bypasses everything.
+        let wildcard = env_map(&[("HTTPS_PROXY", "http://127.0.0.1:7897"), ("NO_PROXY", "*")]);
+        assert_eq!(
+            resolve_proxy_for_url("https://github.com/Rakanrkk/LeonidaSub", &wildcard),
+            None
+        );
     }
 }

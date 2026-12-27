@@ -101,12 +101,14 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
             leonida_pack::langs::fetch_language_packs(&plan.db, &req_langs, &[], false)?;
             if !config_existed {
                 let cfg_path = target.mods.join(library::CONFIG);
-                if let Ok(text) = std::fs::read_to_string(&cfg_path) {
-                    if let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() {
-                        doc["general"]["language"] = toml_edit::value(req_langs[0].trim());
-                        let _ = std::fs::write(&cfg_path, doc.to_string());
-                    }
-                }
+                let text = std::fs::read_to_string(&cfg_path)
+                    .with_context(|| format!("读取默认配置失败：{}", cfg_path.display()))?;
+                let mut doc = text
+                    .parse::<toml_edit::DocumentMut>()
+                    .with_context(|| format!("解析默认配置失败：{}", cfg_path.display()))?;
+                doc["general"]["language"] = toml_edit::value(req_langs[0].trim());
+                std::fs::write(&cfg_path, doc.to_string())
+                    .with_context(|| format!("写入配置失败：{}", cfg_path.display()))?;
             }
         }
         Some(t)

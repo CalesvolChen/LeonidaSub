@@ -140,7 +140,7 @@ pub fn bogdy_previous_mods(mods: &Path) -> Vec<PathBuf> {
 }
 
 fn version_tag(name: &str) -> bool {
-    let Some(version) = name.strip_prefix('v') else {
+    let Some(version) = name.strip_prefix(['v', 'V']) else {
         return false;
     };
     let core = match version.split_once('-') {

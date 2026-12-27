@@ -113,6 +113,18 @@ fn preserves_config_db_and_unrelated_mod_files() {
     check_upgrade(&fixture(ASSETS));
 }
 
+fn dir_entry_count(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .map(|e| e.file_name() != ".LeonidaSub-install.lock")
+                .unwrap_or(true)
+        })
+        .count()
+}
+
 #[test]
 fn rejects_incomplete_or_corrupt_archive_before_replacement() {
     let temp = TestDir::new("reject");
@@ -123,7 +135,7 @@ fn rejects_incomplete_or_corrupt_archive_before_replacement() {
     for zip in [fixture(&ASSETS[1..]), damaged] {
         assert!(install_archive(&temp.0, &zip, CURRENT_VERSION).is_err());
         assert_eq!(fs::read(&plugin).unwrap(), b"installed");
-        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+        assert_eq!(dir_entry_count(&temp.0), 1);
     }
 }
 
@@ -149,7 +161,7 @@ fn blocked_update_keeps_original_plugin_and_utility() {
     assert!(install_archive(root, &fixture(ASSETS), CURRENT_VERSION).is_err());
     assert_eq!(fs::read(root.join("LeonidaSub.asi")).unwrap(), b"original");
     assert!(root.join("leonidasub-pack.exe").is_dir());
-    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    assert_eq!(dir_entry_count(root), 2);
 }
 
 #[test]
@@ -472,4 +484,183 @@ fn snapshot_read_supports_cross_platform_keys_and_disabled_asi() {
     let snap = Snapshot::read(root).unwrap();
     assert_eq!(snap.files.get("LeonidaSub.asi"), Some(&hash));
     assert_eq!(snap.version.as_deref(), Some("1.0.0"));
+}
+
+#[test]
+fn validate_tar_gz_rejects_symlinks_hardlinks_and_traversal() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    let make_tar_gz = |name: &str, typeflag: u8| -> Vec<u8> {
+        let mut tar = vec![0u8; 1536];
+        tar[..name.len()].copy_from_slice(name.as_bytes());
+        tar[100..108].copy_from_slice(b"0000644\0");
+        tar[124..136].copy_from_slice(b"00000000000\0");
+        tar[148..156].copy_from_slice(b"        ");
+        tar[156] = typeflag;
+        tar[257..263].copy_from_slice(b"ustar\0");
+        let sum: u32 = tar[..512].iter().map(|&b| u32::from(b)).sum();
+        tar[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&tar).unwrap();
+        enc.finish().unwrap()
+    };
+
+    assert!(installers::validate_tar_gz(&make_tar_gz("evil-link", b'2')).is_err());
+    assert!(installers::validate_tar_gz(&make_tar_gz("evil-hard", b'1')).is_err());
+    assert!(installers::validate_tar_gz(&make_tar_gz("../escape", b'0')).is_err());
+    assert!(installers::validate_tar_gz(&make_tar_gz("/abs/path", b'0')).is_err());
+    assert!(installers::validate_tar_gz(&make_tar_gz("safe/file.asi", b'0')).is_ok());
+}
+
+fn make_raw_tar_gz(entries: &[(&str, u8, &[u8])]) -> Vec<u8> {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    let mut tar = Vec::new();
+    for &(name, typeflag, body) in entries {
+        assert!(name.len() < 100);
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size = format!("{:011o}\0", body.len());
+        header[124..136].copy_from_slice(size.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = typeflag;
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        tar.extend_from_slice(&header);
+        tar.extend_from_slice(body);
+        let rem = body.len() % 512;
+        if rem != 0 {
+            tar.resize(tar.len() + (512 - rem), 0);
+        }
+    }
+    tar.resize(tar.len() + 1024, 0);
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&tar).unwrap();
+    enc.finish().unwrap()
+}
+
+fn pax_record(key: &str, val: &str) -> Vec<u8> {
+    let body = format!(" {key}={val}\n");
+    let mut len = body.len() + 1;
+    loop {
+        let total = len.to_string().len() + body.len();
+        if total == len {
+            break;
+        }
+        len = total;
+    }
+    format!("{len}{body}").into_bytes()
+}
+
+#[test]
+fn validate_tar_gz_rejects_pax_path_traversal_linkpath_global_and_bad_headers() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    let pax_escape = pax_record("path", "../../escape.so");
+    let archive_escape = make_raw_tar_gz(&[
+        ("PaxHeaders/escape", b'x', &pax_escape),
+        ("innocent.so", b'0', b"payload"),
+    ]);
+    assert!(installers::validate_tar_gz(&archive_escape).is_err());
+
+    let pax_link = pax_record("linkpath", "/etc/passwd");
+    let archive_link = make_raw_tar_gz(&[
+        ("PaxHeaders/link", b'x', &pax_link),
+        ("innocent.so", b'0', b"payload"),
+    ]);
+    assert!(installers::validate_tar_gz(&archive_link).is_err());
+
+    let pax_safe = pax_record("path", "safe/sub/file.so");
+    let archive_safe = make_raw_tar_gz(&[
+        ("PaxHeaders/safe", b'x', &pax_safe),
+        ("placeholder", b'0', b"payload"),
+    ]);
+    assert!(installers::validate_tar_gz(&archive_safe).is_ok());
+
+    let pax_global = pax_record("mtime", "1700000000");
+    let archive_global = make_raw_tar_gz(&[
+        ("PaxHeaders/global", b'g', &pax_global),
+        ("safe.so", b'0', b"payload"),
+    ]);
+    assert!(installers::validate_tar_gz(&archive_global).is_err());
+
+    // Bad header checksum must be rejected.
+    let mut bad_sum = vec![0u8; 1536];
+    bad_sum[..7].copy_from_slice(b"safe.so");
+    bad_sum[100..108].copy_from_slice(b"0000644\0");
+    bad_sum[124..136].copy_from_slice(b"00000000000\0");
+    bad_sum[148..156].copy_from_slice(b"000001\0 ");
+    bad_sum[156] = b'0';
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&bad_sum).unwrap();
+    let bad_sum_gz = enc.finish().unwrap();
+    assert!(installers::validate_tar_gz(&bad_sum_gz).is_err());
+
+    // Base-256 size encoding (0x80 high bit) must be rejected.
+    let mut b256 = vec![0u8; 1536];
+    b256[..7].copy_from_slice(b"safe.so");
+    b256[100..108].copy_from_slice(b"0000644\0");
+    b256[124] = 0x80;
+    b256[148..156].copy_from_slice(b"        ");
+    b256[156] = b'0';
+    let sum: u32 = b256[..512].iter().map(|&b| u32::from(b)).sum();
+    b256[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&b256).unwrap();
+    let b256_gz = enc.finish().unwrap();
+    assert!(installers::validate_tar_gz(&b256_gz).is_err());
+}
+
+#[test]
+fn linux_tar_gz_blocks_overwriting_locally_modified_pengvin_so() {
+    let temp = TestDir::new("pengvin_local_mod");
+    let mods = &temp.0;
+    let mod_dir = mods.join(discovery::PENGVIN_MOD_ID);
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(mod_dir.join(discovery::PENGVIN_LIBRARY), b"initial-so").unwrap();
+    fs::write(
+        mod_dir.join("mod.toml"),
+        "name = \"LeonidaSub\"\nversion = \"0.9.0\"\nenabled = true\n",
+    )
+    .unwrap();
+
+    let v1 = tar_gz_fixture(&[
+        ("pengvin/leonidasub/libleonidasub_pengvin.so", b"v1-so"),
+        (
+            "pengvin/leonidasub/mod.toml",
+            b"name = \"LeonidaSub\"\nversion = \"1.0.0\"\nenabled = false\n",
+        ),
+        ("leonidasub-pack", b"v1-pack"),
+        ("LeonidaSub.example.toml", b"[general]\n"),
+    ]);
+    install_linux_tar_gz(mods, &v1, "v1.0.0", true).unwrap();
+
+    // Simulate user modifying the installed PengVIn library locally.
+    let so_path = mod_dir.join(discovery::PENGVIN_LIBRARY);
+    fs::write(&so_path, b"user-custom-so").unwrap();
+
+    let v2 = tar_gz_fixture(&[
+        ("pengvin/leonidasub/libleonidasub_pengvin.so", b"v2-so"),
+        (
+            "pengvin/leonidasub/mod.toml",
+            b"name = \"LeonidaSub\"\nversion = \"1.1.0\"\nenabled = false\n",
+        ),
+        ("leonidasub-pack", b"v2-pack"),
+        ("LeonidaSub.example.toml", b"[general]\n"),
+    ]);
+    let err = install_linux_tar_gz(mods, &v2, "v1.1.0", true).unwrap_err();
+    assert!(
+        err.to_string().contains("Local changes"),
+        "unexpected error: {err:#}"
+    );
+    assert_eq!(fs::read(&so_path).unwrap(), b"user-custom-so");
 }

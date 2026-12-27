@@ -88,10 +88,10 @@ pub fn receipt(version: &str, files: &Files) -> Result<Vec<u8>> {
 
 pub struct Lock {
     _file: File,
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     path: std::path::PathBuf,
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 impl Drop for Lock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
@@ -137,7 +137,7 @@ pub fn lock(mods: &Path) -> Result<Lock> {
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
             anyhow::bail!("请关闭其他安装器或更新器，并确认插件目录可写");
         }
-        Ok(Lock { _file: file, path })
+        Ok(Lock { _file: file })
     }
     #[cfg(not(any(windows, unix)))]
     {
@@ -219,7 +219,10 @@ impl Snapshot {
             (Files::new(), None)
         };
         let mut files = Files::new();
-        for name in FILES.lines() {
+        let scan_key = |files: &mut Files, name: &str| -> Result<()> {
+            if files.contains_key(name) {
+                return Ok(());
+            }
             let p = if name == "LeonidaSub.asi" {
                 plugin_dest_for_mods(dir)
             } else {
@@ -227,6 +230,23 @@ impl Snapshot {
             };
             if exists(&p, false)? {
                 files.insert(name.to_owned(), digest(&p)?);
+            }
+            Ok(())
+        };
+        for name in FILES.lines() {
+            scan_key(&mut files, name)?;
+        }
+        for name in [
+            "leonidasub-pack",
+            "libleonidasub_pengvin.so",
+            "leonidasub/libleonidasub_pengvin.so",
+            "leonidasub/leonidasub-pack",
+        ] {
+            scan_key(&mut files, name)?;
+        }
+        for name in recorded.keys() {
+            if is_allowed_receipt_key(name) {
+                scan_key(&mut files, name)?;
             }
         }
         let known: BTreeMap<String, Files> =

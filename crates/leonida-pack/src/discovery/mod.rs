@@ -409,6 +409,10 @@ pub fn resolve_plugin_dest(mods: &Path, default_name: &str) -> PathBuf {
             return disabled;
         }
     }
+    let vise_disabled = mods.join(".disabled").join(default_name);
+    if vise_disabled.is_file() {
+        return vise_disabled;
+    }
     enabled
 }
 
@@ -645,6 +649,7 @@ impl Search {
                 "minixs",
                 "vise",
                 "leonida",
+                "keystone",
                 "americas",
                 "vilauncher",
                 "mandyhub",
@@ -725,6 +730,8 @@ impl Search {
                 "VIctoryBogdy",
                 "larp",
                 "VODKA",
+                "kelvaroq",
+                "Keystone",
                 "darner",
                 "minixs",
                 "VILauncher",
@@ -767,8 +774,54 @@ impl Search {
                 &local.join("VIctoryBogdy/launcher"),
                 RuntimeKind::WineProton,
             );
-            for layer in ["victory", "revictory", "larp", "VODKA", "darner", "minixs"] {
-                self.probe_with_kind(&local.join(layer), RuntimeKind::WineProton);
+            let vodka_cfg = roaming.join("app.skuza.vodka").join("launcher-config.json");
+            if let Ok(text) = fs::read_to_string(vodka_cfg) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(dir) = v
+                        .pointer("/paths/modsDir")
+                        .or_else(|| v.pointer("/modsDir"))
+                        .and_then(|s| s.as_str())
+                    {
+                        if let Some(resolved) = resolve_wine_path(prefix, dir) {
+                            self.probe_with_kind(&resolved, RuntimeKind::WineProton);
+                        }
+                    }
+                }
+            }
+            for entry in fs::read_dir(&local).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if matches!(
+                    name.as_str(),
+                    "victory"
+                        | "revictory"
+                        | "larp"
+                        | "vodka"
+                        | "darner"
+                        | "minixs"
+                        | "kelvaroq"
+                        | "vilauncher"
+                        | "mandyhub"
+                        | "vi launcher"
+                        | "americaslauncher"
+                ) && regular(&entry.path(), true)
+                {
+                    let p = entry.path();
+                    self.probe_with_kind(&p, RuntimeKind::WineProton);
+                    if matches!(name.as_str(), "vilauncher" | "mandyhub" | "vi launcher") {
+                        let target = p.join("target");
+                        for sub in fs::read_dir(&target).into_iter().flatten().flatten() {
+                            if regular(&sub.path(), true) {
+                                self.probe_with_kind(&sub.path(), RuntimeKind::WineProton);
+                            }
+                        }
+                    }
+                    if name == "americaslauncher" {
+                        self.probe_with_kind(
+                            &p.join("sources/vodka/target/release"),
+                            RuntimeKind::WineProton,
+                        );
+                    }
+                }
             }
             self.probe_with_kind(
                 &roaming.join("app.vglalala.vodka-rdna"),
@@ -1256,6 +1309,56 @@ fn discover_explicit_with_xdg(
     search.finish(Some(path))
 }
 
+#[allow(dead_code)]
+fn resolve_wine_path(prefix: &Path, win_path: &str) -> Option<PathBuf> {
+    let trimmed = win_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    if trimmed.starts_with('/') {
+        let path = Path::new(trimmed);
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+        return Some(path.to_path_buf());
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    let drive = (bytes[0] as char).to_ascii_lowercase();
+    let rest = &trimmed[2..];
+    if !rest.is_empty() && !rest.starts_with('\\') && !rest.starts_with('/') {
+        return None;
+    }
+    let mut base = match drive {
+        'c' => prefix.join("drive_c"),
+        'z' => PathBuf::from("/"),
+        other => {
+            let dosdev = prefix.join("dosdevices").join(format!("{other}:"));
+            if fs::symlink_metadata(&dosdev).is_ok() {
+                dosdev
+            } else {
+                return None;
+            }
+        }
+    };
+    let normalized = rest.replace('\\', "/");
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return None;
+        }
+        base.push(seg);
+    }
+    Some(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1401,6 +1504,13 @@ mod tests {
             resolve_plugin_dest(mods, "LeonidaSub.asi"),
             mods.join("LeonidaSub.asi.disabled")
         );
+        fs::remove_file(mods.join("LeonidaSub.asi.disabled")).unwrap();
+        fs::create_dir_all(mods.join(".disabled")).unwrap();
+        fs::write(mods.join(".disabled/LeonidaSub.asi"), b"old").unwrap();
+        assert_eq!(
+            resolve_plugin_dest(mods, "LeonidaSub.asi"),
+            mods.join(".disabled/LeonidaSub.asi")
+        );
     }
 
     #[test]
@@ -1538,5 +1648,32 @@ mod tests {
             let text = err.localize(locale);
             assert!(!text.trim().is_empty(), "{locale:?}");
         }
+    }
+
+    #[test]
+    fn resolve_wine_path_maps_drive_c_drive_z_and_rejects_traversal() {
+        let temp = tempfile::tempdir().unwrap();
+        let prefix = temp.path();
+
+        assert_eq!(
+            resolve_wine_path(prefix, r"C:\Users\alice\AppData\Local\VODKA\mods"),
+            Some(prefix.join("drive_c/Users/alice/AppData/Local/VODKA/mods"))
+        );
+        assert_eq!(
+            resolve_wine_path(prefix, r"c:/Users/alice/mods"),
+            Some(prefix.join("drive_c/Users/alice/mods"))
+        );
+        assert_eq!(
+            resolve_wine_path(prefix, r"Z:\home\alice\games\mods"),
+            Some(PathBuf::from("/").join("home/alice/games/mods"))
+        );
+        assert_eq!(
+            resolve_wine_path(prefix, "/home/alice/mods"),
+            Some(PathBuf::from("/home/alice/mods"))
+        );
+        assert_eq!(resolve_wine_path(prefix, r"C:\Users\..\escape"), None);
+        assert_eq!(resolve_wine_path(prefix, "/home/../escape"), None);
+        assert_eq!(resolve_wine_path(prefix, "relative/path"), None);
+        assert_eq!(resolve_wine_path(prefix, ""), None);
     }
 }

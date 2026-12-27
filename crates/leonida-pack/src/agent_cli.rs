@@ -432,6 +432,8 @@ fn cmd_install_with_io(
         !discovery::running(&target),
         "game is currently running; close it before installing"
     );
+    fs::create_dir_all(&target.mods)?;
+    let _lock = crate::program::lock(&target.mods)?;
 
     let mut vicehook_ini_updated = false;
     let mut pengvin_enabled = false;
@@ -525,10 +527,16 @@ fn cmd_install_with_io(
 
     let cfg_path = target.mods.join("LeonidaSub.toml");
     if !cfg_path.is_file() && !req_langs.is_empty() {
-        fs::write(
-            &cfg_path,
-            format!("[general]\nlanguage = \"{}\"\n", req_langs[0].trim()),
-        )?;
+        let template = include_str!("../../../LeonidaSub.example.toml");
+        let mut doc = template
+            .parse::<toml_edit::DocumentMut>()
+            .context("parsing default LeonidaSub.toml template")?;
+        doc["general"]["language"] = toml_edit::value(req_langs[0].trim());
+        let (guard, mut out) = crate::TempFileGuard::create(&cfg_path)?;
+        out.write_all(doc.to_string().as_bytes())?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&guard.0, &cfg_path)?;
     }
 
     let mut radio_indexed = false;

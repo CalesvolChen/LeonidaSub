@@ -15,7 +15,8 @@ use crate::program::{self, parse_semver, RECEIPT};
 use crate::request_error;
 use anyhow::{bail, Context, Result};
 use installers::{
-    install_linux_tar_gz, install_macos_archive, install_windows_archive, InstallOutcome,
+    install_linux_tar_gz_locked, install_macos_archive_locked, install_windows_archive_locked,
+    InstallOutcome,
 };
 use release::{
     is_up_to_date, parse_sha256_for, release_endpoints, resolve_latest_release,
@@ -458,13 +459,17 @@ fn emit_report(report: &UpdateReport, opts: UpdateOptions) -> Result<()> {
 pub fn cmd_update_with_options(mods_dir: &Path, opts: UpdateOptions) -> Result<()> {
     let normalized = normalize_update_mods_dir(mods_dir);
     let mods_dir = normalized.as_path();
-    cleanup_old_files(mods_dir);
 
     if !opts.json {
         println!("=== LeonidaSub Updater ===");
         println!("Updater version:   v{CURRENT_VERSION}");
         println!("Target mods dir:   {}", mods_dir.display());
     }
+    if !program::exists(mods_dir, true)? {
+        bail!("插件目录不存在：{}", mods_dir.display());
+    }
+    let _lock = program::lock(mods_dir)?;
+    cleanup_old_files(mods_dir);
     let installed = installed_version(mods_dir)?;
     let now = now_unix_secs();
 
@@ -481,7 +486,16 @@ pub fn cmd_update_with_options(mods_dir: &Path, opts: UpdateOptions) -> Result<(
     let asset_name = platform.asset_name();
 
     let endpoints = release_endpoints()?;
-    let agent = ureq::AgentBuilder::new()
+    let proxy_target_url = if endpoints.allow_loopback_http {
+        if release::is_loopback_http(&endpoints.api_url) {
+            &endpoints.api_url
+        } else {
+            &endpoints.download_base
+        }
+    } else {
+        &endpoints.api_url
+    };
+    let agent = crate::http_agent_builder_for_url(proxy_target_url)
         .https_only(!endpoints.allow_loopback_http)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(120))
@@ -595,12 +609,14 @@ pub fn cmd_update_with_options(mods_dir: &Path, opts: UpdateOptions) -> Result<(
 
     let outcome = match platform {
         TargetPlatform::WindowsX64 => {
-            install_windows_archive(mods_dir, &archive_bytes, tag, opts.auto, opts.json)?
+            install_windows_archive_locked(mods_dir, &archive_bytes, tag, opts.auto, opts.json)?
         }
         TargetPlatform::MacosArm64 => {
-            install_macos_archive(mods_dir, &archive_bytes, tag, opts.json)?
+            install_macos_archive_locked(mods_dir, &archive_bytes, tag, opts.json)?
         }
-        TargetPlatform::LinuxX64 => install_linux_tar_gz(mods_dir, &archive_bytes, tag, opts.json)?,
+        TargetPlatform::LinuxX64 => {
+            install_linux_tar_gz_locked(mods_dir, &archive_bytes, tag, opts.json)?
+        }
     };
 
     match outcome {
@@ -653,7 +669,7 @@ mod tests {
     use crate::index_radio::find_audio_rpf_for_mods;
     use crate::program::Snapshot;
     use crate::TempFileGuard;
-    use installers::install_archive;
+    use installers::{install_archive, install_linux_tar_gz, install_macos_archive};
     use release::{extract_tag_from_release_url, is_loopback_http};
     use std::io;
     #[cfg(windows)]
