@@ -8,8 +8,17 @@ pub enum ParsedUpdate {
 
 pub fn parse_update_output(raw: &str, exit_ok: bool) -> ParsedUpdate {
     let trimmed = raw.trim();
-    let status = extract_json_string(trimmed, "status");
-    let latest = extract_json_string(trimmed, "latest");
+    let obj = serde_json::from_str::<serde_json::Value>(trimmed)
+        .ok()
+        .and_then(|v| v.as_object().cloned());
+    let get_str = |key: &str| {
+        obj.as_ref()
+            .and_then(|map| map.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let status = get_str("status");
+    let latest = get_str("latest");
 
     match status.as_deref() {
         Some("updated") => ParsedUpdate::Updated { latest },
@@ -18,48 +27,14 @@ pub fn parse_update_output(raw: &str, exit_ok: bool) -> ParsedUpdate {
         Some(other) => ParsedUpdate::Failed(format!("unexpected updater status: {other}")),
         None if exit_ok => ParsedUpdate::UpToDate,
         None => ParsedUpdate::Failed(
-            extract_json_string(trimmed, "error")
-                .unwrap_or_else(|| "invalid updater json output".to_owned()),
+            get_str("error").unwrap_or_else(|| "invalid updater json output".to_owned()),
         ),
     }
 }
 
 pub fn extract_json_string(raw: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let mut rest = raw;
-    while let Some(pos) = rest.find(&needle) {
-        rest = rest.get(pos + needle.len()..)?;
-        let after_ws = rest.trim_start();
-        let Some(after_colon) = after_ws.strip_prefix(':') else {
-            continue;
-        };
-        let value = after_colon.trim_start();
-        let Some(content) = value.strip_prefix('"') else {
-            continue;
-        };
-        let mut chars = content.chars();
-        let mut out = String::new();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\\' => {
-                    let esc = chars.next()?;
-                    match esc {
-                        '"' => out.push('"'),
-                        '\\' => out.push('\\'),
-                        '/' => out.push('/'),
-                        'n' => out.push('\n'),
-                        'r' => out.push('\r'),
-                        't' => out.push('\t'),
-                        other => out.push(other),
-                    }
-                }
-                '"' => return Some(out),
-                other => out.push(other),
-            }
-        }
-        return None;
-    }
-    None
+    let value: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    value.as_object()?.get(key)?.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -109,6 +84,28 @@ mod tests {
         assert_eq!(
             parse_update_output(r#"{"status":null,"latest":"2.0.0"}"#, false),
             ParsedUpdate::Failed("invalid updater json output".to_owned())
+        );
+    }
+
+    #[test]
+    fn ignores_nested_or_escaped_status_and_decodes_unicode_escapes() {
+        assert_eq!(
+            parse_update_output(
+                r#"{"nested":{"status":"updated","latest":"9.9.9"},"error":"boom"}"#,
+                false
+            ),
+            ParsedUpdate::Failed("boom".to_owned())
+        );
+        assert_eq!(
+            parse_update_output(
+                r#"{"error":"saw \"status\":\"updated\" in \u4e2d\u6587 log"}"#,
+                false
+            ),
+            ParsedUpdate::Failed("saw \"status\":\"updated\" in 中文 log".to_owned())
+        );
+        assert_eq!(
+            extract_json_string(r#"{"nested":{"status":"updated"}}"#, "status"),
+            None
         );
     }
 }

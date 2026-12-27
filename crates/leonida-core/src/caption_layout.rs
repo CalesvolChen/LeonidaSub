@@ -1,6 +1,7 @@
 //! Shared caption geometry in output pixels.
 
 pub use crate::placement::{LyricsViewport, MAX_LYRICS_LINE_SURFACE_W};
+use crate::snapshot::NativeSubtitleSize;
 
 pub const SAFE_TOP: f32 = 0.04;
 pub const RETICLE_TOP: f32 = 0.45;
@@ -8,6 +9,17 @@ pub const LYRICS_BOTTOM: f32 = 0.69;
 
 pub fn dialogue_top(height: f32) -> f32 {
     (height * 0.78).floor()
+}
+
+pub fn dialogue_top_for_lines(height: f32, native_size: NativeSubtitleSize, lines: u8) -> f32 {
+    let base = dialogue_top(height);
+    if lines <= 1 {
+        return base;
+    }
+    let extra_lines = (lines - 1) as f32;
+    let lift = height * 0.038 * native_size.scale_factor() * extra_lines;
+    let min_top = (height * 0.58).ceil().min(base);
+    (base - lift).floor().clamp(min_top, base)
 }
 
 pub struct RadioBand {
@@ -18,12 +30,35 @@ pub struct RadioBand {
 
 impl RadioBand {
     pub fn new(height: f32, margin: f32) -> Self {
-        let clip_bottom = dialogue_top(height);
-        // Preserve the old margin range while leaving space for two regular lines.
+        Self::new_for_dialogue(height, margin, NativeSubtitleSize::Medium, 0)
+    }
+
+    pub fn new_for_dialogue(
+        height: f32,
+        margin: f32,
+        native_size: NativeSubtitleSize,
+        native_lines: u8,
+    ) -> Self {
+        let base_bottom = dialogue_top(height);
+        let base_top = (height * 0.70).ceil();
+        let clip_bottom = dialogue_top_for_lines(height, native_size, native_lines);
         let extra = (margin.clamp(142.0, 238.0) - 142.0) * 0.25;
+        let scale_boost = native_size.scale_factor().max(1.0);
+        let base_band_h = (base_bottom - base_top).max(1.0);
+        let band_h = if scale_boost > 1.0 {
+            (base_band_h * scale_boost).ceil()
+        } else {
+            base_band_h
+        };
+        let safe_top = (height * SAFE_TOP).ceil();
+        let top = if clip_bottom == base_bottom && scale_boost <= 1.0 {
+            base_top
+        } else {
+            (clip_bottom - band_h).max(safe_top)
+        };
         Self {
-            top: (height * 0.70).ceil(),
-            baseline_bottom: clip_bottom - (4.0 + extra) * (height / 1080.0),
+            top,
+            baseline_bottom: (clip_bottom - (4.0 + extra) * (height / 1080.0)).max(top + 1.0),
             clip_bottom,
         }
     }
@@ -93,6 +128,26 @@ pub fn solve_overhead_around(
     gap_px: f32,
     reserved: &[Option<ScreenRect>],
 ) -> Vec<PlacedOverheadBox> {
+    solve_overhead_around_dialogue(
+        inputs,
+        screen_w,
+        screen_h,
+        gap_px,
+        reserved,
+        NativeSubtitleSize::Medium,
+        0,
+    )
+}
+
+pub fn solve_overhead_around_dialogue(
+    inputs: &[OverheadBoxInput],
+    screen_w: f32,
+    screen_h: f32,
+    gap_px: f32,
+    reserved: &[Option<ScreenRect>],
+    native_size: NativeSubtitleSize,
+    native_lines: u8,
+) -> Vec<PlacedOverheadBox> {
     if inputs.is_empty() || screen_w <= 0.0 || screen_h <= 0.0 {
         return Vec::new();
     }
@@ -108,13 +163,13 @@ pub fn solve_overhead_around(
 
     let safe_margin_x = screen_w * 0.03;
     let safe_top = screen_h * SAFE_TOP;
-    let safe_bottom = dialogue_top(screen_h) - gap_px.min(6.0);
+    let safe_bottom = dialogue_top_for_lines(screen_h, native_size, native_lines) - gap_px.min(6.0);
 
-    // Center reticle exclusion zone
+    let reticle_w = (screen_w * 0.12).min(screen_h * 0.22);
     let reticle = ScreenRect {
-        x: screen_w * 0.44,
+        x: (screen_w - reticle_w) * 0.5,
         y: screen_h * RETICLE_TOP,
-        w: screen_w * 0.12,
+        w: reticle_w,
         h: screen_h * 0.10,
     };
 
@@ -200,4 +255,90 @@ pub fn solve_overhead_around(
     }
 
     placed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialogue_top_for_lines_lifts_above_multiline_subtitles_and_clamps() {
+        let h = 1080.0;
+        let base = dialogue_top(h);
+        assert_eq!(
+            dialogue_top_for_lines(h, NativeSubtitleSize::Medium, 0),
+            base
+        );
+        assert_eq!(
+            dialogue_top_for_lines(h, NativeSubtitleSize::Large, 1),
+            base
+        );
+
+        let two_med = dialogue_top_for_lines(h, NativeSubtitleSize::Medium, 2);
+        let two_large = dialogue_top_for_lines(h, NativeSubtitleSize::Large, 2);
+        let three_large = dialogue_top_for_lines(h, NativeSubtitleSize::Large, 3);
+        assert!(two_med < base);
+        assert!(two_large < two_med);
+        assert!(three_large < two_large);
+
+        let clamped = dialogue_top_for_lines(h, NativeSubtitleSize::Large, 12);
+        assert!(clamped >= h * 0.58 && clamped <= base);
+    }
+
+    #[test]
+    fn radio_band_for_dialogue_preserves_default_and_expands_for_large_or_multiline() {
+        let default_band = RadioBand::new(1080.0, 142.0);
+        let compat = RadioBand::new_for_dialogue(1080.0, 142.0, NativeSubtitleSize::Medium, 0);
+        assert_eq!(default_band.top, compat.top);
+        assert_eq!(default_band.baseline_bottom, compat.baseline_bottom);
+        assert_eq!(default_band.clip_bottom, compat.clip_bottom);
+
+        let large_720 = RadioBand::new_for_dialogue(720.0, 142.0, NativeSubtitleSize::Large, 0);
+        let med_720 = RadioBand::new(720.0, 142.0);
+        assert!(large_720.clip_bottom - large_720.top > med_720.clip_bottom - med_720.top);
+
+        let lifted = RadioBand::new_for_dialogue(1080.0, 142.0, NativeSubtitleSize::Large, 3);
+        assert!(lifted.clip_bottom < default_band.clip_bottom);
+        assert!(lifted.top < default_band.top);
+    }
+
+    #[test]
+    fn ultrawide_reticle_is_clamped_and_overhead_avoids_multiline_dialogue() {
+        let w = 5120.0;
+        let h = 1440.0;
+        // Center is 2560; clamped reticle half-width is 1440 * 0.22 / 2 = 158.4 (x in 2401.6..2718.4).
+        // Unclamped 0.12 * 5120 / 2 = 307.2 would have covered x = 2300.
+        let input = OverheadBoxInput {
+            entity_id: 1,
+            anchor_x: 2300.0,
+            anchor_y: h * 0.52,
+            width: 120.0,
+            height: 40.0,
+            distance_m: 5.0,
+        };
+        let placed = solve_overhead_around(&[input], w, h, 8.0, &[]);
+        assert_eq!(placed.len(), 1);
+        assert!((placed[0].rect.y - (h * 0.52 - 40.0)).abs() < 1e-3);
+
+        let low_speaker = OverheadBoxInput {
+            entity_id: 2,
+            anchor_x: 600.0,
+            anchor_y: dialogue_top(h) - 10.0,
+            width: 160.0,
+            height: 44.0,
+            distance_m: 4.0,
+        };
+        let placed_multi = solve_overhead_around_dialogue(
+            &[low_speaker],
+            w,
+            h,
+            8.0,
+            &[],
+            NativeSubtitleSize::Large,
+            3,
+        );
+        assert_eq!(placed_multi.len(), 1);
+        let limit = dialogue_top_for_lines(h, NativeSubtitleSize::Large, 3);
+        assert!(placed_multi[0].rect.y + placed_multi[0].rect.h <= limit);
+    }
 }

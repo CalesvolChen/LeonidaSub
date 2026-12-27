@@ -1,6 +1,7 @@
 //! Shared layout for drawing, hit testing and dragging in preview mode.
-use crate::caption_layout::{RadioBand, ScreenRect, LYRICS_BOTTOM};
+use crate::caption_layout::{RadioBand, ScreenRect, LYRICS_BOTTOM, SAFE_TOP};
 use crate::config::{ChannelDisplayMode, LeonidaConfig, MusicLyricsConfig, RadioCaptionConfig};
+use crate::snapshot::NativeSubtitleSize;
 
 pub const MAX_LYRICS_LINE_SURFACE_W: u32 = 1536;
 
@@ -16,14 +17,33 @@ pub type RadioViewport = Bounds;
 
 impl Bounds {
     pub fn new(w: f32, h: f32, ui_scale: f32, radio: &RadioCaptionConfig) -> Self {
+        Self::new_for_dialogue(w, h, ui_scale, radio, NativeSubtitleSize::Medium, 0)
+    }
+
+    pub fn new_for_dialogue(
+        w: f32,
+        h: f32,
+        ui_scale: f32,
+        radio: &RadioCaptionConfig,
+        native_size: NativeSubtitleSize,
+        native_lines: u8,
+    ) -> Self {
         let scale = ((w / 1920.0).min(h / 1080.0) * ui_scale).max(1e-3);
         let width = (radio.max_width_px.max(160.0) * scale).min(w * 0.58);
         let left = (w - width) * 0.5;
-        let band = RadioBand::new(h, radio.bottom_margin_px);
+        let band =
+            RadioBand::new_for_dialogue(h, radio.bottom_margin_px, native_size, native_lines);
+        let ui_boost = ui_scale.clamp(1.0, 2.5);
+        let top = if ui_boost > 1.0 {
+            let band_h = (band.baseline_bottom - band.top).max(1.0);
+            (band.baseline_bottom - (band_h * ui_boost).ceil()).max((h * SAFE_TOP).ceil())
+        } else {
+            band.top
+        };
         Self {
             left,
             right: left + width,
-            top: band.top,
+            top,
             bottom: band.baseline_bottom,
         }
         .shifted(w, h, radio.offset_x, radio.offset_y)
@@ -43,11 +63,13 @@ impl Bounds {
         };
         let width = (limit.max(160.0) * scale).min(w * 0.58);
         let px = h / 1080.0;
+        let bottom = h - cfg.police.caption_bottom_margin_px.clamp(7.0, 32.0) * px;
+        let top = h - 69.0 * px;
         Self {
             left: (w - width) * 0.5,
             right: (w + width) * 0.5,
-            top: h - 69.0 * px,
-            bottom: h - cfg.police.caption_bottom_margin_px.clamp(7.0, 32.0) * px,
+            top,
+            bottom,
         }
     }
 
@@ -151,12 +173,13 @@ impl LyricsViewport {
             0.0
         };
         let veil_left = (panel_x - 36.0 * hud_scale).max(0.0);
+        let veil_right = (panel_x + panel_w + pad_x).min(w);
         let veil_top = (lyrics_y - header_h).max(top);
         let veil_bottom = (lyrics_y + lyrics_h + footer_pad * hud_scale).min(bottom);
         let bounds = Bounds {
             left: veil_left,
             top: veil_top,
-            right: w,
+            right: veil_right,
             bottom: veil_bottom,
         };
         let (dx, dy) = bounds.translation(w, h, music.offset_x, music.offset_y);
@@ -169,7 +192,7 @@ impl LyricsViewport {
             lyrics_y: lyrics_y + dy,
             lyrics_h,
             veil_left: veil_left + dx,
-            veil_right: w + dx,
+            veil_right: veil_right + dx,
             veil_top: veil_top + dy,
             veil_bottom: veil_bottom + dy,
         }
@@ -295,7 +318,7 @@ impl LayoutEditor {
             pointer,
             size,
             LyricsViewport::new(w, h, scale, &music, music.show_header_card, true).bounds(),
-            RadioViewport::new(w, h, scale, &radio),
+            RadioViewport::new_for_dialogue(w, h, scale, &radio, cfg.npc.native_subtitle_size, 0),
             Bounds::default_dispatch(w, h, scale, cfg),
         )
     }
@@ -526,5 +549,100 @@ mod tests {
             editor.update_preview(&cfg, cursor(0.1, 0.1, false), size),
             Edit::Idle
         );
+    }
+
+    #[test]
+    fn lyrics_right_edge_hugs_panel_and_allows_rightward_shift() {
+        let mut cfg = LeonidaConfig::default();
+        cfg.music.right_margin_px = 180.0;
+        let vp = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        assert!(
+            vp.veil_right < 1920.0 - 100.0,
+            "veil_right={}",
+            vp.veil_right
+        );
+
+        // Clicking in the empty margin to the right of the lyrics panel should not start a drag.
+        let mut editor = LayoutEditor::default();
+        let right_margin_x = (vp.veil_right + 40.0) / 1920.0;
+        let mid_y = (vp.veil_top + vp.veil_bottom) * 0.5 / 1080.0;
+        editor.update_preview(&cfg, cursor(right_margin_x, mid_y, false), (1920.0, 1080.0));
+        editor.update_preview(&cfg, cursor(right_margin_x, mid_y, true), (1920.0, 1080.0));
+        assert_eq!(
+            editor.update_preview(
+                &cfg,
+                cursor(right_margin_x - 0.05, mid_y, true),
+                (1920.0, 1080.0)
+            ),
+            Edit::Idle
+        );
+
+        // Positive offset_x should move the lyrics panel rightward up to the screen edge.
+        cfg.music.offset_x = 0.05;
+        let shifted = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        assert!(shifted.panel_x > vp.panel_x);
+        assert!(shifted.veil_right <= 1920.0 + 1e-3);
+    }
+
+    #[test]
+    fn radio_and_dispatch_bounds_expand_at_high_scale_or_large_subtitle_size() {
+        let mut cfg = LeonidaConfig::default();
+        let base_radio = Bounds::new(1280.0, 720.0, 1.0, &cfg.radio);
+        let scaled_radio =
+            Bounds::new_for_dialogue(1280.0, 720.0, 1.5, &cfg.radio, NativeSubtitleSize::Large, 2);
+        assert!(scaled_radio.bottom < base_radio.bottom);
+        assert!(scaled_radio.bottom - scaled_radio.top > base_radio.bottom - base_radio.top);
+
+        let base_dispatch = Bounds::default_dispatch(1280.0, 720.0, 1.0, &cfg);
+        let story_floor = 720.0 - 69.0 * (720.0 / 1080.0);
+        assert!((base_dispatch.top - story_floor).abs() < 1e-4);
+        cfg.npc.native_subtitle_size = NativeSubtitleSize::Large;
+        let large_dispatch = Bounds::default_dispatch(1280.0, 720.0, 1.5, &cfg);
+        assert!(large_dispatch.top >= story_floor - 1e-4);
+        assert!(
+            large_dispatch.right - large_dispatch.left > base_dispatch.right - base_dispatch.left
+        );
+    }
+
+    #[test]
+    fn preview_hit_box_matches_large_native_subtitle_radio_bounds() {
+        let size = (1920.0, 1080.0);
+        let mut cfg = LeonidaConfig::default();
+        cfg.npc.native_subtitle_size = NativeSubtitleSize::Large;
+
+        let medium_bounds = RadioViewport::new(size.0, size.1, cfg.render.ui_scale, &cfg.radio);
+        let large_bounds = RadioViewport::new_for_dialogue(
+            size.0,
+            size.1,
+            cfg.render.ui_scale,
+            &cfg.radio,
+            cfg.npc.native_subtitle_size,
+            0,
+        );
+        assert!(
+            large_bounds.top < medium_bounds.top,
+            "large={large_bounds:?} medium={medium_bounds:?}"
+        );
+
+        let hit_y = (large_bounds.top + medium_bounds.top) * 0.5 / size.1;
+        let mut editor = LayoutEditor::default();
+        assert_eq!(
+            editor.update_preview(&cfg, cursor(0.5, hit_y, false), size),
+            Edit::Idle
+        );
+        assert_eq!(
+            editor.update_preview(&cfg, cursor(0.5, hit_y, true), size),
+            Edit::Idle
+        );
+        let Edit::Save(placement) =
+            editor.update_preview(&cfg, cursor(0.5, hit_y - 0.10, false), size)
+        else {
+            panic!("expected hit on expanded large-subtitle radio preview bounds");
+        };
+        let mut updated = cfg.clone();
+        placement.apply(&mut updated);
+        assert!((updated.radio.offset_y + 0.10).abs() < 1e-5);
+        assert_eq!(updated.music.offset_y, 0.0);
+        assert_eq!(updated.police.caption_offset_y, 0.0);
     }
 }

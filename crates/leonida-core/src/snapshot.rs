@@ -203,10 +203,45 @@ pub struct HudSnapshot {
     pub visible: bool,
     /// Native GTA VI in-game Subtitle Size setting.
     pub native_subtitle_size: NativeSubtitleSize,
+    #[serde(default)]
+    pub native_dialogue_active: bool,
+    #[serde(default)]
+    pub native_dialogue_lines: u8,
     pub lyrics: LyricsPanelState,
     pub radio_caption: RadioCaptionState,
     pub overhead_captions: Vec<OverheadCaption>,
     pub police: PoliceHudState,
     /// Optional subtle M0 diagnostic telemetry line (disabled in normal play).
     pub probe_status: Option<String>,
+}
+
+impl HudSnapshot {
+    pub fn effective_dialogue_lines(&self) -> u8 {
+        if self.native_dialogue_active {
+            self.native_dialogue_lines.max(1)
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_dialogue_lines_gates_on_active_flag_and_clamps_minimum_to_one() {
+        let mut snap = HudSnapshot::default();
+        assert_eq!(snap.effective_dialogue_lines(), 0);
+
+        snap.native_dialogue_lines = 3;
+        assert_eq!(snap.effective_dialogue_lines(), 0);
+
+        snap.native_dialogue_active = true;
+        snap.native_dialogue_lines = 0;
+        assert_eq!(snap.effective_dialogue_lines(), 1);
+
+        snap.native_dialogue_lines = 2;
+        assert_eq!(snap.effective_dialogue_lines(), 2);
+    }
 }

@@ -248,31 +248,54 @@ fn reset(cfg: &mut LeonidaConfig) {
     cfg.general.probe_mode = defaults.general.probe_mode;
     cfg.general.auto_update = defaults.general.auto_update;
     cfg.music.display = defaults.music.display;
+    cfg.music.max_visible_lines = defaults.music.max_visible_lines;
+    cfg.music.right_margin_px = defaults.music.right_margin_px;
     cfg.music.show_header_card = defaults.music.show_header_card;
     cfg.radio.display = defaults.radio.display;
+    cfg.radio.bottom_margin_px = defaults.radio.bottom_margin_px;
     cfg.npc.display = defaults.npc.display;
+    cfg.npc.native_subtitle_size = defaults.npc.native_subtitle_size;
+    cfg.npc.follow_native_subtitle_size = defaults.npc.follow_native_subtitle_size;
+    cfg.npc.scale_multiplier = defaults.npc.scale_multiplier;
+    cfg.npc.max_distance_m = defaults.npc.max_distance_m;
+    cfg.npc.fade_start_distance_m = defaults.npc.fade_start_distance_m;
+    cfg.npc.require_line_of_sight = defaults.npc.require_line_of_sight;
+    cfg.npc.max_simultaneous = defaults.npc.max_simultaneous;
+    cfg.npc.fade_in_ms = defaults.npc.fade_in_ms;
+    cfg.npc.fade_out_ms = defaults.npc.fade_out_ms;
+    cfg.npc.head_z_offset_m = defaults.npc.head_z_offset_m;
     cfg.police.display = defaults.police.display;
     cfg.police.show_caption = defaults.police.show_caption;
     cfg.police.caption_trigger = defaults.police.caption_trigger;
+    cfg.police.caption_bottom_margin_px = defaults.police.caption_bottom_margin_px;
     cfg.police.show_status_card = defaults.police.show_status_card;
     cfg.police.show_major_event_banner = defaults.police.show_major_event_banner;
     cfg.police.keep_intel_until_clear = defaults.police.keep_intel_until_clear;
     cfg.police.anchor = defaults.police.anchor;
-    cfg.police.major_event_duration_sec = defaults.police.major_event_duration_sec;
     cfg.police.fact_expire_sec = defaults.police.fact_expire_sec;
-    cfg.npc.native_subtitle_size = defaults.npc.native_subtitle_size;
-    cfg.npc.follow_native_subtitle_size = defaults.npc.follow_native_subtitle_size;
-    cfg.npc.scale_multiplier = defaults.npc.scale_multiplier;
-    cfg.npc.require_line_of_sight = defaults.npc.require_line_of_sight;
-    cfg.npc.fade_start_distance_m = defaults.npc.fade_start_distance_m;
+    cfg.police.status_idle_timeout_sec = defaults.police.status_idle_timeout_sec;
+    cfg.police.major_event_duration_sec = defaults.police.major_event_duration_sec;
+    cfg.police.deployment_duration_sec = defaults.police.deployment_duration_sec;
     cfg.render.backend = defaults.render.backend;
-    cfg.render.ui_scale = defaults.render.ui_scale;
     cfg.render.outline = defaults.render.outline;
+    cfg.render.hdr_white_level = defaults.render.hdr_white_level;
+    cfg.render.ui_scale = defaults.render.ui_scale;
     cfg.render.opacity = defaults.render.opacity;
-    cfg.npc.max_distance_m = defaults.npc.max_distance_m;
-    cfg.npc.max_simultaneous = defaults.npc.max_simultaneous;
-    cfg.music.max_visible_lines = defaults.music.max_visible_lines;
+    cfg.render.max_fps = defaults.render.max_fps;
     cfg.hotkeys = defaults.hotkeys;
+}
+
+fn language_display_name(tag: &str) -> String {
+    let trimmed = tag.trim();
+    let resolved = Locale::resolve(trimmed, "en");
+    if resolved.bcp47().eq_ignore_ascii_case(trimmed)
+        || resolved != Locale::En
+        || trimmed.to_ascii_lowercase().starts_with("en")
+    {
+        resolved.native_name().into()
+    } else {
+        tag.into()
+    }
 }
 
 const VK_GAMEPAD_A: u32 = 0xc3;
@@ -314,6 +337,10 @@ impl Settings {
 
     pub fn save_failed(&mut self) {
         self.notice = Some(M::SaveError);
+    }
+
+    pub fn diag_failed(&mut self) {
+        self.notice = Some(M::DiagError);
     }
 
     fn item(&self) -> Item {
@@ -548,7 +575,7 @@ impl Item {
             RadioX => cfg.radio.offset_x = offset(cfg.radio.offset_x),
             RadioY => cfg.radio.offset_y = offset(cfg.radio.offset_y),
             RadioWidth => cfg.radio.max_width_px = width(cfg.radio.max_width_px, 160.),
-            MusicX => cfg.music.offset_x = offset(cfg.music.offset_x).min(0.),
+            MusicX => cfg.music.offset_x = offset(cfg.music.offset_x),
             MusicY => cfg.music.offset_y = offset(cfg.music.offset_y),
             MusicWidth => cfg.music.width_px = width(cfg.music.width_px, 280.),
             MusicFont => {
@@ -674,22 +701,12 @@ impl Item {
             Interface => (
                 M::Interface,
                 if cfg.general.ui_language.eq_ignore_ascii_case("auto") {
-                    t(M::Auto)
+                    t(M::Auto).into()
                 } else {
-                    Locale::resolve(&cfg.general.ui_language, "en").native_name()
-                }
-                .into(),
+                    language_display_name(&cfg.general.ui_language)
+                },
             ),
-            Language => (
-                M::Language,
-                match cfg.general.language.as_str() {
-                    "zh-Hans" => "简体中文",
-                    "zh-Hant" => "繁體中文",
-                    "en" => "English",
-                    tag => tag,
-                }
-                .into(),
-            ),
+            Language => (M::Language, language_display_name(&cfg.general.language)),
             Music => (M::Music, channel("music", cfg.music.display)),
             Radio => (M::Radio, channel("radio", cfg.radio.display)),
             Npc => (M::Npc, channel("npc", cfg.npc.display)),
@@ -700,7 +717,9 @@ impl Item {
                     Size::Small => t(M::Small).into(),
                     Size::Medium => t(M::Medium).into(),
                     Size::Large => t(M::Large).into(),
-                    Size::Custom(n) => format!("{n}%"),
+                    size @ Size::Custom(_) => {
+                        format!("{}%", (size.scale_factor() * 100.0).round() as u32)
+                    }
                 },
             ),
             Scale => (M::Scale, format!("{:.0}%", cfg.render.ui_scale * 100.0)),

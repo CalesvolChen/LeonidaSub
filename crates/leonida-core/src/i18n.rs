@@ -407,14 +407,14 @@ messages! {
     LocVehicleSeen: ["Vehicle sighted", "车辆目击", "車輛目擊", "車両目撃", "차량 목격", "Авто замечено", "Véhicule vu", "Fahrzeug gesichtet", "Veicolo avvist.", "Pojazd widziany", "Veículo visto", "Vehículo visto", "Vehículo visto", "พบรถ", "Araç görüldü"];
     LocAbandonedVehicle: ["Abandoned vehicle", "弃车点", "棄車點", "車両放棄", "차량 유기", "Брошенное авто", "Véhicule aband.", "Verlass. Fahrzeug", "Veicolo aband.", "Porzucony pojazd", "Veículo aband.", "Vehículo aband.", "Vehículo aband.", "จุดทิ้งรถ", "Terk edilmiş araç"];
     LocIncident: ["Incident site", "案发地", "案發地", "現場", "사건 현장", "Место происшествия", "Lieu incident", "Tatort", "Luogo incidente", "Miejsce zdarzenia", "Local do crime", "Lugar del hecho", "Lugar del hecho", "จุดเกิดเหตุ", "Olay yeri"];
-    LocCasualty: ["Casualty site", "事发地", "事發地", "事案現場", "사고 현장", "Место инцидента", "Lieu sinistre", "Einsatzort", "Luogo sinistro", "Miejsce wypadku", "Local incidente", "Lugar incidente", "Lugar incidente", "จุดเกิดเหตุ", "Kaza yeri"];
+    LocCasualty: ["Casualty site", "事发地", "事發地", "事案現場", "사고 현장", "Место инцидента", "Lieu sinistre", "Einsatzort", "Luogo sinistro", "Miejsce wypadku", "Local incidente", "Lugar incidente", "Lugar incidente", "จุดผู้บาดเจ็บ", "Kaza yeri"];
     LocPoliceOrigin: ["Unit origin", "警力出发点", "警力出發點", "出動元", "출동 지점", "Точка выезда", "Départ unité", "Ausrückort", "Partenza unità", "Punkt wyjazdu", "Origem unidade", "Origen unidad", "Origen unidad", "จุดปล่อยกำลัง", "Birim çıkışı"];
     LocPoliceDest: ["Dispatch site", "出警地点", "出警地點", "出動先", "출동 위치", "Точка вызова", "Destination unité", "Einsatzstelle", "Destinazione", "Cel wyjazdu", "Destino unidade", "Destino unidad", "Destino unidad", "จุดปฏิบัติการ", "Görev yeri"];
     LocPossible: ["Possibly at", "可能在", "可能在", "付近か", "추정 위치", "Возможно у", "Peut-être à", "Möglicherweise", "Forse a", "Możliwe przy", "Talvez em", "Posiblemente en", "Posiblemente en", "อาจอยู่ที่", "Muhtemelen"];
     LocHistorical: ["Previously", "此前", "此前", "以前", "이전", "Ранее", "Auparavant", "Zuvor", "In precedenza", "Wcześniej", "Antes", "Antes", "Antes", "ก่อนหน้านี้", "Önceden"];
 
     StageOrdered: ["Ordered", "已下令响应", "已下令回應", "出動命令", "출동 명령", "Приказано", "Ordonné", "Angeordnet", "Ordinato", "Rozkazano", "Ordenado", "Ordenado", "Ordenado", "สั่งการแล้ว", "Emredildi"];
-    StageDispatched: ["Dispatched", "已派遣", "已派遣", "派遣済", "배치됨", "Направлено", "Déployé", "Entsandt", "Inviato", "Wysłano", "Enviado", "Enviado", "Enviado", "ส่งกำลังแล้ว", "Sevk edildi"];
+    StageDispatched: ["Dispatched", "已派遣", "已派遣", "派遣済", "배치됨", "Направлено", "Dépêché", "Entsandt", "Inviato", "Wysłano", "Enviado", "Enviado", "Enviado", "ส่งกำลังแล้ว", "Sevk edildi"];
     StageRequested: ["Requested", "已请求", "已請求", "要請済", "요청됨", "Запрошено", "Demandé", "Angefordert", "Richiesto", "Wezwano", "Solicitado", "Solicitado", "Solicitado", "ร้องขอแล้ว", "Talep edildi"];
     StageExpected: ["Expected", "预计增援", "預計增援", "増援予定", "지원 예정", "Ожидается", "Attendu", "Erwartet", "Previsto", "Oczekiwane", "Previsto", "Previsto", "Previsto", "คาดว่าจะมา", "Bekleniyor"];
     StageDeploying: ["Deploying", "部署中", "部署中", "展開中", "전개 중", "Развёртывание", "Déploiement", "Im Aufbau", "Schieramento", "Rozmieszczanie", "Implantando", "Desplegando", "Desplegando", "กำลังวางกำลัง", "Konuşlanıyor"];
@@ -427,7 +427,7 @@ messages! {
     StageAuthorized: ["Authorized", "已批准", "已批准", "承認済", "승인됨", "Одобрено", "Autorisé", "Genehmigt", "Autorizzato", "Zatwierdzono", "Autorizado", "Autorizado", "Autorizado", "อนุมัติแล้ว", "Onaylandı"];
     StageDeployed: ["Deployed", "已部署", "已部署", "展開完了", "배치 완료", "Развёрнуто", "Déployé", "Einsatzbereit", "Schierato", "Rozmieszczono", "Implantado", "Desplegado", "Desplegado", "วางกำลังแล้ว", "Konuşlandı"];
 
-    EventOfficerDown: ["Officer down", "警员倒地", "警員倒地", "警官負傷", "경찰관 쓰러짐", "Офицер ранен", "Agent à terre", "Beamter am Boden", "Agente a terra", "Funkcjonariusz ranny", "Policial caído", "Agente caído", "Oficial caído", "เจ้าหน้าที่ล้มลง", "Memur yaralandı"];
+    EventOfficerDown: ["Officer down", "警员倒地", "警員倒地", "警官ダウン", "경찰관 쓰러짐", "Офицер ранен", "Agent à terre", "Beamter am Boden", "Agente a terra", "Funkcjonariusz ranny", "Policial caído", "Agente caído", "Oficial caído", "เจ้าหน้าที่ล้มลง", "Memur yaralandı"];
     EventMultipleOfficersDown: ["Multiple officers down", "多名警员倒地", "多名警員倒地", "複数警官負傷", "다수 경찰관 쓰러짐", "Ранено несколько", "Plusieurs agents à terre", "Mehrere am Boden", "Più agenti a terra", "Wielu rannych", "Vários policiais caídos", "Varios agentes caídos", "Varios oficiales caídos", "จนท. ล้มหลายนาย", "Çoklu memur yaralı"];
     EventOfficerInjured: ["Officer injured", "警员受伤", "警員受傷", "警官負傷", "경찰관 부상", "Офицер пострадал", "Agent blessé", "Beamter verletzt", "Agente ferito", "Funkcjonariusz poszk.", "Policial ferido", "Agente herido", "Oficial herido", "เจ้าหน้าที่บาดเจ็บ", "Memur yaralı"];
     EventOfficerKilled: ["Officer killed", "警员阵亡", "警員陣亡", "警官殉職", "경찰관 순직", "Офицер погиб", "Agent tué", "Beamter getötet", "Agente ucciso", "Funkcjonariusz zginął", "Policial morto", "Agente muerto", "Oficial muerto", "เจ้าหน้าที่เสียชีวิต", "Memur öldü"];
@@ -509,5 +509,17 @@ mod tests {
         }
         assert_eq!(Locale::ZhHans.translate("Original", None), "Original");
         assert_eq!(Locale::ZhHans.translate("Original", Some("  ")), "Original");
+        assert_ne!(
+            Locale::Fr.text(Message::StageDispatched),
+            Locale::Fr.text(Message::StageDeployed)
+        );
+        assert_ne!(
+            Locale::Ja.text(Message::EventOfficerDown),
+            Locale::Ja.text(Message::EventOfficerInjured)
+        );
+        assert_ne!(
+            Locale::Th.text(Message::LocIncident),
+            Locale::Th.text(Message::LocCasualty)
+        );
     }
 }

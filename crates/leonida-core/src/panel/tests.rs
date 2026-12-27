@@ -46,7 +46,7 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
     use crate::config::ConfigWatcher;
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("LeonidaSub.toml");
-    let manual = "[general]\ndb_dir = 'custom' # keep\n[render]\nui_font_family = 'My font'\nmax_fps = 57\n[police]\ndeployment_duration_sec = 9.0\n[npc]\nfade_in_ms = 71\n";
+    let manual = "[general]\ndb_dir = 'custom' # keep\n[render]\nui_font_family = 'My font'\n";
     std::fs::write(&file, manual)?;
     let mut watcher = ConfigWatcher::new(file.clone());
     let mut cfg = watcher.reload()?;
@@ -403,4 +403,65 @@ fn auto_update_cycles_and_check_update_emits_event() {
     assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::CheckUpdate);
     assert_eq!(panel.notice, Some(M::UpdateChecking));
     assert_eq!(press(&mut panel, &mut cfg, 0xbd), Event::None);
+}
+
+#[test]
+fn reset_restores_all_extended_fields_and_panel_displays_all_languages_and_custom_size() {
+    use crate::HdrWhiteLevelMode;
+    let mut cfg = LeonidaConfig::default();
+    cfg.music.right_margin_px = 120.0;
+    cfg.radio.bottom_margin_px = 200.0;
+    cfg.police.caption_bottom_margin_px = 28.0;
+    cfg.police.status_idle_timeout_sec = 90.0;
+    cfg.police.deployment_duration_sec = 42.0;
+    cfg.npc.fade_in_ms = 500;
+    cfg.npc.fade_out_ms = 700;
+    cfg.npc.head_z_offset_m = 0.8;
+    cfg.render.hdr_white_level = HdrWhiteLevelMode::FixedNits(500.0);
+    cfg.render.max_fps = 144;
+    reset(&mut cfg);
+    let defaults = LeonidaConfig::default();
+    assert_eq!(cfg.music.right_margin_px, defaults.music.right_margin_px);
+    assert_eq!(cfg.radio.bottom_margin_px, defaults.radio.bottom_margin_px);
+    assert_eq!(
+        cfg.police.caption_bottom_margin_px,
+        defaults.police.caption_bottom_margin_px
+    );
+    assert_eq!(
+        cfg.police.status_idle_timeout_sec,
+        defaults.police.status_idle_timeout_sec
+    );
+    assert_eq!(
+        cfg.police.deployment_duration_sec,
+        defaults.police.deployment_duration_sec
+    );
+    assert_eq!(cfg.npc.fade_in_ms, defaults.npc.fade_in_ms);
+    assert_eq!(cfg.npc.fade_out_ms, defaults.npc.fade_out_ms);
+    assert_eq!(cfg.npc.head_z_offset_m, defaults.npc.head_z_offset_m);
+    assert_eq!(cfg.render.hdr_white_level, defaults.render.hdr_white_level);
+    assert_eq!(cfg.render.max_fps, defaults.render.max_fps);
+
+    let mut panel = Settings::default();
+    for locale in Locale::ALL {
+        cfg.general.language = locale.bcp47().into();
+        let view = panel.view(&cfg, "en", &BTreeMap::new());
+        assert_eq!(view.rows[2].value, locale.native_name());
+    }
+
+    cfg.npc.native_subtitle_size = Size::Custom(5);
+    panel.page = 1;
+    let style_view = panel.view(&cfg, "en", &BTreeMap::new());
+    let expected = format!(
+        "{}%",
+        (Size::Custom(5).scale_factor() * 100.0).round() as u32
+    );
+    assert_eq!(style_view.rows[0].value, expected);
+
+    panel.diag_failed();
+    let err_view = panel.view(&cfg, "en", &BTreeMap::new());
+    assert_eq!(err_view.notice, Some((Locale::En.text(M::DiagError), true)));
+
+    cfg.music.offset_x = 0.05;
+    MusicX.adjust(&mut cfg, &[], false);
+    assert!((cfg.music.offset_x - 0.04).abs() < 1e-6);
 }

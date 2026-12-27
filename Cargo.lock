@@ -499,6 +499,7 @@ version = "1.1.1"
 dependencies = [
  "anyhow",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
  "toml_edit",

@@ -441,6 +441,14 @@ impl LeonidaConfig {
             "music.font_scale must be between 0.5 and 2"
         );
         ensure!(
+            self.music.max_visible_lines >= 1,
+            "music.max_visible_lines must be at least 1"
+        );
+        ensure!(
+            self.npc.max_simultaneous >= 1,
+            "npc.max_simultaneous must be at least 1"
+        );
+        ensure!(
             self.npc.head_z_offset_m.is_finite(),
             "npc.head_z_offset_m must be finite"
         );
@@ -574,6 +582,23 @@ fn read_snapshot(path: &Path) -> io::Result<(FileStamp, String)> {
     Ok((stamp, text))
 }
 
+fn toml_value_to_edit(value: &toml::Value) -> Result<toml_edit::Value> {
+    Ok(match value {
+        toml::Value::String(s) => toml_edit::Value::from(s.as_str()),
+        toml::Value::Boolean(b) => toml_edit::Value::from(*b),
+        toml::Value::Integer(n) => toml_edit::Value::from(*n),
+        toml::Value::Float(n) => toml_edit::Value::from((*n as f32).to_string().parse::<f64>()?),
+        toml::Value::Table(map) => {
+            let mut inline = toml_edit::InlineTable::new();
+            for (k, v) in map {
+                inline.insert(k, toml_value_to_edit(v)?);
+            }
+            toml_edit::Value::InlineTable(inline)
+        }
+        _ => anyhow::bail!("unsupported TOML value"),
+    })
+}
+
 #[derive(Debug)]
 pub struct ConfigWatcher {
     path: PathBuf,
@@ -644,15 +669,8 @@ impl ConfigWatcher {
                 {
                     continue;
                 }
-                let mut new = match value {
-                    toml::Value::String(s) => toml_edit::Value::from(s.as_str()),
-                    toml::Value::Boolean(b) => toml_edit::Value::from(*b),
-                    toml::Value::Integer(n) => toml_edit::Value::from(*n),
-                    toml::Value::Float(n) => {
-                        toml_edit::Value::from((*n as f32).to_string().parse::<f64>()?)
-                    }
-                    _ => anyhow::bail!("cannot edit {section}.{name}"),
-                };
+                let mut new = toml_value_to_edit(value)
+                    .with_context(|| format!("cannot edit {section}.{name}"))?;
                 if !doc.contains_key(section) {
                     doc.insert(section, toml_edit::Item::Table(toml_edit::Table::new()));
                 }
@@ -664,6 +682,23 @@ impl ConfigWatcher {
                     *new.decor_mut() = old.decor().clone();
                 }
                 section_table.insert(name, toml_edit::Item::Value(new));
+            }
+        }
+        for (section, table) in &before {
+            let Some(before_table) = table.as_table() else {
+                continue;
+            };
+            let after_table = after.get(section).and_then(toml::Value::as_table);
+            for name in before_table.keys() {
+                if after_table.is_some_and(|t| t.contains_key(name)) {
+                    continue;
+                }
+                if let Some(section_table) = doc
+                    .get_mut(section)
+                    .and_then(toml_edit::Item::as_table_like_mut)
+                {
+                    section_table.remove(name);
+                }
             }
         }
         let text = doc.to_string();
@@ -680,6 +715,23 @@ impl ConfigWatcher {
             read_snapshot(&self.path)? == (stamp, source),
             "configuration changed while editing"
         );
+        #[cfg(windows)]
+        let file = {
+            let mut pending = temp;
+            let mut attempts = 0u8;
+            loop {
+                match pending.persist(&self.path) {
+                    Ok(file) => break file,
+                    Err(err) if attempts < 5 => {
+                        attempts += 1;
+                        pending = err.file;
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        };
+        #[cfg(not(windows))]
         let file = temp.persist(&self.path)?;
         let meta = file.metadata()?;
         self.last_read = Some((meta.modified()?, meta.len()));
@@ -1020,5 +1072,48 @@ mod tests {
 
         let reparsed = LeonidaConfig::load_or_default(&tmp.0).unwrap();
         assert_eq!(reparsed.npc.display, ChannelDisplayMode::Bilingual);
+    }
+
+    #[test]
+    fn persist_supports_hdr_white_level_table_and_option_removal() -> Result<()> {
+        let tmp = TestFile::new();
+        fs::write(
+            &tmp.0,
+            "[general]\ndb_dir = 'custom/db'\n[render]\nui_font_family = 'Custom UI'\nhdr_white_level = { mode = 'auto' }\n",
+        )?;
+        let mut watcher = ConfigWatcher::new(tmp.0.clone());
+        let previous = watcher.reload()?;
+        assert_eq!(previous.render.hdr_white_level, HdrWhiteLevelMode::Auto);
+        assert_eq!(previous.general.db_dir, Some(PathBuf::from("custom/db")));
+        assert_eq!(previous.render.ui_font_family.as_deref(), Some("Custom UI"));
+
+        let mut next = previous.clone();
+        next.render.hdr_white_level = HdrWhiteLevelMode::FixedNits(500.0);
+        next.general.db_dir = None;
+        next.render.ui_font_family = None;
+        watcher.persist(&previous, &next)?;
+
+        let reloaded = watcher.reload()?;
+        assert_eq!(
+            reloaded.render.hdr_white_level,
+            HdrWhiteLevelMode::FixedNits(500.0)
+        );
+        assert_eq!(reloaded.general.db_dir, None);
+        assert_eq!(reloaded.render.ui_font_family, None);
+
+        let mut back = reloaded.clone();
+        back.render.hdr_white_level = HdrWhiteLevelMode::Auto;
+        watcher.persist(&reloaded, &back)?;
+        assert_eq!(
+            watcher.reload()?.render.hdr_white_level,
+            HdrWhiteLevelMode::Auto
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_zero_visible_lines_or_simultaneous_speakers() {
+        assert!(LeonidaConfig::parse("[music]\nmax_visible_lines = 0").is_err());
+        assert!(LeonidaConfig::parse("[npc]\nmax_simultaneous = 0").is_err());
     }
 }
