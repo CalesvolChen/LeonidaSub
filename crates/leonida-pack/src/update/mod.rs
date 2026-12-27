@@ -392,12 +392,103 @@ fn installed_community_locales(db_dir: &Path) -> Vec<String> {
     locales
 }
 
+fn locale_sync_fingerprint(
+    index: &crate::langs::TranslationsIndex,
+    locale: &str,
+) -> Option<String> {
+    if let Some(bundle) = crate::langs::find_bundle_for_locale(index, locale) {
+        return Some(bundle.sha256.clone());
+    }
+    let mut channels: BTreeMap<&str, (Option<u64>, Option<&str>, bool)> = BTreeMap::new();
+    for entry in index
+        .packs
+        .iter()
+        .filter(|p| p.locale.eq_ignore_ascii_case(locale))
+    {
+        let approved = entry.tier.eq_ignore_ascii_case("approved");
+        match channels.get(entry.resource_id.as_str()) {
+            None => {
+                channels.insert(
+                    entry.resource_id.as_str(),
+                    (
+                        entry.resource_revision,
+                        entry.structure_sha256.as_deref(),
+                        approved,
+                    ),
+                );
+            }
+            Some(&(_, _, existing_approved)) if !existing_approved && approved => {
+                channels.insert(
+                    entry.resource_id.as_str(),
+                    (
+                        entry.resource_revision,
+                        entry.structure_sha256.as_deref(),
+                        approved,
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+    if channels.is_empty() {
+        return None;
+    }
+    let mut raw = format!("release={}\n", index.release_tag);
+    for (resource_id, (rev, structure_sha, _)) in channels {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            raw,
+            "{resource_id}:{}:{}",
+            rev.map(|v| v.to_string()).unwrap_or_default(),
+            structure_sha.unwrap_or_default()
+        );
+    }
+    Some(sha256_hex(raw.as_bytes()))
+}
+
+fn sync_installed_languages_with_index(
+    db_dir: &Path,
+    index: &crate::langs::TranslationsIndex,
+    state: &mut UpdateState,
+) -> Vec<String> {
+    let locales = installed_community_locales(db_dir);
+    if locales.is_empty() {
+        return Vec::new();
+    }
+
+    let mut updated = Vec::new();
+    for locale in locales {
+        let Some(fingerprint) = locale_sync_fingerprint(index, &locale) else {
+            continue;
+        };
+        if state
+            .lang_sha256
+            .get(&locale)
+            .is_some_and(|prev| prev.eq_ignore_ascii_case(&fingerprint))
+        {
+            continue;
+        }
+        if let Ok(summaries) = crate::langs::fetch_language_packs_with_index(
+            db_dir,
+            std::slice::from_ref(&locale),
+            &[],
+            true,
+            index,
+        ) {
+            state.lang_sha256.insert(locale.clone(), fingerprint);
+            if summaries.iter().any(|s| !s.files.is_empty()) {
+                updated.push(locale);
+            }
+        }
+    }
+    updated
+}
+
 fn sync_installed_languages_best_effort(mods_dir: &Path, state: &mut UpdateState) -> Vec<String> {
     let Some(db_dir) = find_db_dir_with_languages(mods_dir) else {
         return Vec::new();
     };
-    let locales = installed_community_locales(&db_dir);
-    if locales.is_empty() {
+    if installed_community_locales(&db_dir).is_empty() {
         return Vec::new();
     }
     let Ok((index, online)) = crate::langs::fetch_index() else {
@@ -406,35 +497,7 @@ fn sync_installed_languages_best_effort(mods_dir: &Path, state: &mut UpdateState
     if !online {
         return Vec::new();
     }
-
-    let mut updated = Vec::new();
-    for locale in locales {
-        let Some(bundle) = crate::langs::find_bundle_for_locale(&index, &locale) else {
-            continue;
-        };
-        if state
-            .lang_sha256
-            .get(&locale)
-            .is_some_and(|prev| prev.eq_ignore_ascii_case(&bundle.sha256))
-        {
-            continue;
-        }
-        if crate::langs::fetch_language_packs_with_index(
-            &db_dir,
-            std::slice::from_ref(&locale),
-            &[],
-            true,
-            &index,
-        )
-        .is_ok()
-        {
-            state
-                .lang_sha256
-                .insert(locale.clone(), bundle.sha256.clone());
-            updated.push(locale);
-        }
-    }
-    updated
+    sync_installed_languages_with_index(&db_dir, &index, state)
 }
 
 pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
@@ -915,5 +978,214 @@ mod tests {
             plugin_dest_for_mods(root),
             root.join("plugins").join("LeonidaSub.asi")
         );
+    }
+
+    #[test]
+    fn sync_installed_languages_skips_up_to_date_and_supports_delta_without_bundle_zip() {
+        use crate::langs::{BundleZip, Coverage, PackEntry, PatchAsset, TranslationsIndex};
+        use flate2::{write::GzEncoder, Compression};
+        use rusqlite::Connection;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                Arc, Mutex,
+            },
+            thread,
+        };
+
+        let mk_sqlite = |path: &Path, locale: &str, rev: u64, struct_sha: &str, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let conn = Connection::open(path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+                 CREATE TABLE subtitle_cue (
+                     audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT,
+                     speaker TEXT, cue_id TEXT UNIQUE, source_rev INTEGER
+                 );",
+            )
+            .unwrap();
+            for (k, v) in [
+                ("schema_version", "1"),
+                ("subtitle_db_format", "1"),
+                ("language", locale),
+                ("resource_id", "music"),
+                ("pack_tier", "approved"),
+                ("audio_revision", "audio_v1"),
+                ("structure_sha256", struct_sha),
+                ("resource_revision", &rev.to_string()),
+                ("subtitle_revision", "1.4.2"),
+            ] {
+                conn.execute("INSERT INTO meta (key, value) VALUES (?1, ?2)", [k, v])
+                    .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO subtitle_cue (audio_id, a, b, src, zh, speaker, cue_id, source_rev)
+                 VALUES ('a1', 0.0, 1.0, 'One', ?1, '', 'c1', 1)",
+                [text],
+            )
+            .unwrap();
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = dir.path().join("db");
+        let ko_sha = "11".repeat(32);
+        let ru_sha = "22".repeat(32);
+        let ko_path = db_dir.join("languages/ko/music.sqlite");
+        let ru_path = db_dir.join("languages/ru/music.sqlite");
+        mk_sqlite(&ko_path, "ko", 2, &ko_sha, "AlreadyLatest");
+        mk_sqlite(&ru_path, "ru", 1, &ru_sha, "OldRu");
+
+        let patch_json = serde_json::json!({
+            "patch_format": 1,
+            "locale": "ru",
+            "resource_id": "music",
+            "pack_tier": "approved",
+            "audio_revision": "audio_v1",
+            "structure_sha256": ru_sha,
+            "from_revision": 1,
+            "to_revision": 2,
+            "changes": [
+                {"op": "set_translation", "cue_id": "c1", "source_rev": 1, "text": "UpdatedRu"}
+            ]
+        });
+        let raw_patch = serde_json::to_vec(&patch_json).unwrap();
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&raw_patch).unwrap();
+        let patch_gz = enc.finish().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let req_clone = Arc::clone(&requests);
+        let stop_clone = Arc::clone(&stop);
+        let patch_gz_srv = patch_gz.clone();
+        let handle = thread::spawn(move || {
+            while !stop_clone.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req_line = String::new();
+                        if reader.read_line(&mut req_line).is_ok() {
+                            let path = req_line
+                                .split_whitespace()
+                                .nth(1)
+                                .unwrap_or("/")
+                                .to_string();
+                            let mut hdr = String::new();
+                            while reader.read_line(&mut hdr).is_ok() {
+                                if hdr == "\r\n" || hdr == "\n" || hdr.is_empty() {
+                                    break;
+                                }
+                                hdr.clear();
+                            }
+                            req_clone.lock().unwrap().push(path.clone());
+                            if path == "/subtitles.music.ru.1-2.json.gz" {
+                                let head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    patch_gz_srv.len()
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(&patch_gz_srv);
+                            } else {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                            let _ = stream.flush();
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let index = TranslationsIndex {
+            schema_version: 1,
+            release_tag: "v1.4.2".to_string(),
+            update_format: Some(1),
+            minimum_player_api: Some(1),
+            locales: BTreeMap::from([
+                ("ko".to_string(), "한국어".to_string()),
+                ("ru".to_string(), "Русский".to_string()),
+            ]),
+            locale_fallbacks: BTreeMap::new(),
+            packs: vec![
+                PackEntry {
+                    locale: "ko".to_string(),
+                    native_name: "한국어".to_string(),
+                    resource_id: "music".to_string(),
+                    audio_revision: "audio_v1".to_string(),
+                    subtitle_revision: "1.4.2".to_string(),
+                    tier: "approved".to_string(),
+                    coverage: Coverage::default(),
+                    bundle_zip: Some(BundleZip {
+                        filename: "pack.ko.zip".to_string(),
+                        url: format!("http://{addr}/pack.ko.zip"),
+                        sha256: "aa".repeat(32),
+                        bytes: 99_999,
+                    }),
+                    resource_revision: Some(2),
+                    structure_sha256: Some(ko_sha),
+                    baseline: None,
+                    patches: Vec::new(),
+                },
+                PackEntry {
+                    locale: "ru".to_string(),
+                    native_name: "Русский".to_string(),
+                    resource_id: "music".to_string(),
+                    audio_revision: "audio_v1".to_string(),
+                    subtitle_revision: "1.4.2".to_string(),
+                    tier: "approved".to_string(),
+                    coverage: Coverage::default(),
+                    bundle_zip: None,
+                    resource_revision: Some(2),
+                    structure_sha256: Some(ru_sha),
+                    baseline: None,
+                    patches: vec![PatchAsset {
+                        filename: "subtitles.music.ru.1-2.json.gz".to_string(),
+                        url: format!("http://{addr}/subtitles.music.ru.1-2.json.gz"),
+                        sha256: sha256_hex(&patch_gz),
+                        bytes: patch_gz.len() as u64,
+                        from_revision: 1,
+                        to_revision: 2,
+                        changes: 1,
+                        uncompressed_bytes: raw_patch.len() as u64,
+                    }],
+                },
+            ],
+        };
+
+        let mut state = UpdateState::default();
+        let updated = sync_installed_languages_with_index(&db_dir, &index, &mut state);
+        assert_eq!(updated, vec!["ru".to_string()]);
+        assert!(state.lang_sha256.contains_key("ko"));
+        assert!(state.lang_sha256.contains_key("ru"));
+
+        let ru_text: String = Connection::open(&ru_path)
+            .unwrap()
+            .query_row("SELECT zh FROM subtitle_cue WHERE cue_id = 'c1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(ru_text, "UpdatedRu");
+
+        // Second sync with identical index must be throttled with zero new HTTP requests.
+        let updated_again = sync_installed_languages_with_index(&db_dir, &index, &mut state);
+        assert!(updated_again.is_empty());
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec!["/subtitles.music.ru.1-2.json.gz".to_string()]
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
     }
 }
