@@ -150,8 +150,7 @@ pub fn accepts_input(target: usize) -> bool {
 }
 
 pub fn pointer(vh: &ViceHook, target: usize, size: (f32, f32)) -> Option<Pointer> {
-    if vh.api().get_mouse_state.is_some() {
-        let mouse = vh.get_mouse_state()?;
+    if let Some(mouse) = vh.get_mouse_state() {
         return Some(Pointer {
             x: mouse.x,
             y: mouse.y,

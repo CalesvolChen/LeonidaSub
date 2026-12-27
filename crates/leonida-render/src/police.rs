@@ -6,12 +6,15 @@ use crate::text::{TextAlign, TextEngine};
 use anyhow::Result;
 use leonida_core::config::{ChannelDisplayMode, OverlayAnchor, PoliceLayoutConfig};
 use leonida_core::i18n::{Locale, Message};
+use leonida_core::placement::{Bounds, LyricsViewport};
 use leonida_core::snapshot::{ClothingSnapshot, PoliceHudState, PoliceVisualState};
 use leonida_core::{HudSnapshot, LeonidaConfig};
 use paint::Painter;
 use std::hash::{Hash, Hasher};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
-use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, IDWriteTextLayout};
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteTextFormat, IDWriteTextLayout, DWRITE_LINE_SPACING_METHOD_UNIFORM,
+};
 
 #[derive(Hash, Debug, Eq, PartialEq)]
 struct ReportTimes {
@@ -95,10 +98,34 @@ impl<'a> PoliceView<'a> {
         let locale = Locale::resolve(&cfg.general.ui_language, "en");
         let mut view = Self::new_with_locale(&snap.police, &cfg.police, cfg.render.opacity, locale);
         if crate::lyrics::panel_visible(&snap.lyrics, &cfg.music, cfg.render.opacity) {
-            view.anchor = match view.anchor {
-                OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => OverlayAnchor::TopLeft,
-                OverlayAnchor::BottomRight => OverlayAnchor::BottomLeft,
-                a => a,
+            let header = crate::lyrics::header_visible(&snap.lyrics, &cfg.music);
+            let has_lines =
+                !crate::lyrics::LyricsWindow::new(&snap.lyrics, cfg.music.max_visible_lines)
+                    .lines
+                    .is_empty();
+            let vp = LyricsViewport::new(
+                1920.0,
+                1080.0,
+                cfg.render.ui_scale,
+                &cfg.music,
+                header,
+                has_lines,
+            );
+            let lyrics_on_right = (vp.veil_left + vp.veil_right) * 0.5 >= 1920.0 * 0.5;
+            view.anchor = if lyrics_on_right {
+                match view.anchor {
+                    OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => OverlayAnchor::TopLeft,
+                    OverlayAnchor::BottomRight => OverlayAnchor::BottomLeft,
+                    a => a,
+                }
+            } else {
+                match view.anchor {
+                    OverlayAnchor::TopLeft => OverlayAnchor::TopRight,
+                    OverlayAnchor::BottomLeft | OverlayAnchor::AboveMinimap => {
+                        OverlayAnchor::BottomRight
+                    }
+                    a => a,
+                }
             };
         }
         view
@@ -294,9 +321,10 @@ struct Fonts<'a> {
 impl<'a> Fonts<'a> {
     fn new(text: &'a TextEngine, locale: Locale) -> Result<Self> {
         let bcp47 = locale.bcp47();
-        let ui = |size, weight| {
-            text.create_format_for_locale(
-                text.ui_family(),
+        let family = text.ui_family_for_locale(locale);
+        let ui = |size, weight| -> Result<IDWriteTextFormat> {
+            let fmt = text.create_format_for_locale(
+                &family,
                 size,
                 weight,
                 false,
@@ -304,7 +332,17 @@ impl<'a> Fonts<'a> {
                 true,
                 false,
                 bcp47,
-            )
+            )?;
+            if locale == Locale::Th {
+                unsafe {
+                    fmt.SetLineSpacing(
+                        DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                        1.55 * size,
+                        1.18 * size,
+                    )?;
+                }
+            }
+            Ok(fmt)
         };
         Ok(Self {
             text,
@@ -320,10 +358,16 @@ impl<'a> Fonts<'a> {
         unsafe {
             layout.GetMetrics(&mut metrics)?;
         }
+        let mut height = metrics.height;
+        if crate::text::has_tall_script(value) {
+            if let Ok(overhang) = unsafe { layout.GetOverhangMetrics() } {
+                height += overhang.top.max(0.0) + overhang.bottom.max(0.0);
+            }
+        }
         Ok(Label {
             layout,
             width: metrics.widthIncludingTrailingWhitespace.max(metrics.width),
-            height: metrics.height,
+            height,
             lines: metrics.lineCount,
         })
     }
@@ -720,6 +764,38 @@ impl Placement {
     }
 }
 
+pub(crate) fn board_bounds(view: &PoliceView, w: f32, h: f32, ui_scale: f32) -> Option<Bounds> {
+    let (has_card, has_banner, _) = view.layers();
+    if (!has_card && !has_banner) || w < 16.0 || h < 16.0 {
+        return None;
+    }
+    let anchor = view.anchor();
+    let right = matches!(
+        anchor,
+        OverlayAnchor::TopRight | OverlayAnchor::BottomRight | OverlayAnchor::BelowWanted
+    );
+    let margin = 32.0 * (w / 1920.0).min(h / 1080.0);
+    let top = h * if right { 0.26 } else { 0.155 };
+    let bottom = h * if anchor == OverlayAnchor::AboveMinimap {
+        0.655
+    } else {
+        0.69
+    };
+    let desired = (w / 1920.0).min(h / 1080.0) * ui_scale.clamp(0.5, 2.5);
+    let width = (WIDTH * desired).min((w * 0.33 - margin).max(1.0));
+    let (left, right_x) = if right {
+        (w - margin - width, w - margin)
+    } else {
+        (margin, margin + width)
+    };
+    Some(Bounds {
+        left,
+        top,
+        right: right_x,
+        bottom,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_tactical_board(
     ctx: &ID2D1DeviceContext,
@@ -1072,5 +1148,43 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(clothing_items(&colored).next(), Some(("", Some(0x123456))));
+    }
+
+    #[test]
+    fn police_card_moves_opposite_lyrics_side_including_left_drag() {
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.police.visible = true;
+        snap.police.card_alpha = 1.0;
+        snap.police.location_text = Some("Vice Beach".into());
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.track_title = "Night Drive".into();
+
+        let mut cfg = LeonidaConfig::default();
+        cfg.music.show_header_card = true;
+        cfg.police.anchor = OverlayAnchor::TopRight;
+
+        // Default lyrics on right -> TopRight police card flips to TopLeft.
+        assert_eq!(
+            PoliceView::from_hud(&snap, &cfg).anchor(),
+            OverlayAnchor::TopLeft
+        );
+
+        // Drag lyrics to left side -> TopRight police card stays on right.
+        cfg.music.offset_x = -0.65;
+        assert_eq!(
+            PoliceView::from_hud(&snap, &cfg).anchor(),
+            OverlayAnchor::TopRight
+        );
+
+        // Left-anchored police card flips to TopRight when lyrics are dragged left.
+        cfg.police.anchor = OverlayAnchor::TopLeft;
+        assert_eq!(
+            PoliceView::from_hud(&snap, &cfg).anchor(),
+            OverlayAnchor::TopRight
+        );
     }
 }

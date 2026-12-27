@@ -972,6 +972,7 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
         cfg.radio.bottom_margin_px.to_bits().hash(&mut h);
         cfg.radio.offset_x.to_bits().hash(&mut h);
         cfg.radio.offset_y.to_bits().hash(&mut h);
+        snap.effective_dialogue_lines().hash(&mut h);
 
         radio.alpha.to_bits().hash(&mut h);
         radio.station_name.hash(&mut h);
@@ -983,6 +984,7 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
         cfg.radio.max_width_px.to_bits().hash(&mut h);
     }
     if show_radio || police.layers().2 {
+        cfg.general.language.hash(&mut h);
         snap.native_subtitle_size
             .scale_factor()
             .to_bits()

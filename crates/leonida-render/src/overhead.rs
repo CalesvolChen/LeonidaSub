@@ -9,11 +9,12 @@
 use crate::hdr::DisplayColorInfo;
 use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
-use leonida_core::caption_layout::{solve_overhead_around, RETICLE_TOP, SAFE_TOP};
+use leonida_core::caption_layout::{solve_overhead_around_dialogue, RETICLE_TOP, SAFE_TOP};
 pub use leonida_core::caption_layout::{
     solve_overhead_layout, OverheadBoxInput, PlacedOverheadBox, ScreenRect,
 };
 use leonida_core::config::{ChannelDisplayMode, NpcOverheadConfig};
+use leonida_core::i18n::Locale;
 use leonida_core::snapshot::{NativeSubtitleSize, OverheadCaption};
 use leonida_core::{HudSnapshot, LeonidaConfig};
 use std::collections::HashMap;
@@ -27,7 +28,9 @@ pub const BASE_NATIVE_SUBTITLE_PX_1080P: f32 = 26.0;
 /// Deadzone in normalized screen coordinates (~0.75 px at 1080p, ~1.5 px at 4K) to suppress bone micro-jitter.
 const MICRO_JITTER_DEADZONE_SQ: f32 = (0.75 / 1920.0) * (0.75 / 1920.0);
 const TELEPORT_THRESHOLD_SQ: f32 = 0.18 * 0.18;
-const MAX_EXTRAPOLATION_SEC: f32 = 0.038;
+const MAX_EXTRAPOLATION_SEC: f32 = 0.028;
+const VELOCITY_DAMP_GRACE_SEC: f32 = 0.048;
+const VELOCITY_BRAKE_RATE: f32 = 40.0;
 const MAX_SCREEN_VELOCITY: f32 = 2.5;
 
 #[derive(Debug, Clone)]
@@ -103,13 +106,21 @@ impl OverheadAnimator {
                     entry.last_sample_x = cap.screen_x;
                     entry.last_sample_y = cap.screen_y;
                     entry.last_sample_time = now;
-                } else if now
-                    .saturating_duration_since(entry.last_sample_time)
-                    .as_secs_f32()
-                    > 0.05
-                {
-                    entry.vel_x *= 0.5;
-                    entry.vel_y *= 0.5;
+                } else {
+                    let idle_sec = now
+                        .saturating_duration_since(entry.last_sample_time)
+                        .as_secs_f32();
+                    if idle_sec > VELOCITY_DAMP_GRACE_SEC {
+                        let damp = (-dt * VELOCITY_BRAKE_RATE).exp();
+                        entry.vel_x *= damp;
+                        entry.vel_y *= damp;
+                        if entry.vel_x.abs() < 1e-4 {
+                            entry.vel_x = 0.0;
+                        }
+                        if entry.vel_y.abs() < 1e-4 {
+                            entry.vel_y = 0.0;
+                        }
+                    }
                 }
 
                 let extrap_dt = now
@@ -221,6 +232,7 @@ pub(crate) struct OverheadLayout {
 }
 
 impl OverheadLayout {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         text: &TextEngine,
         lines: (&str, Option<&str>),
@@ -229,17 +241,21 @@ impl OverheadLayout {
         screen_height: f32,
         hud_scale: f32,
         max_scale: f32,
+        locale: Locale,
     ) -> Result<Self> {
         let available = ((RETICLE_TOP - SAFE_TOP) * screen_height - 10.0 * hud_scale) / max_scale;
+        let family = text.native_family_for_locale(locale);
+        let bcp47 = locale.bcp47();
         let layout = |s: &str, px| -> Result<_> {
-            let format = text.create_format(
-                text.native_family(),
+            let format = text.create_format_for_locale(
+                &family,
                 px,
                 TextEngine::weight_normal(),
                 false,
                 TextAlign::Center,
                 true,
                 true,
+                bcp47,
             )?;
             let line = text.create_layout(s, &format, max_width, available)?;
             let (w, h) = TextEngine::measure_layout(&line);
@@ -292,11 +308,17 @@ pub(crate) fn place_hud_overhead(
     if inputs.is_empty() {
         return Vec::new();
     }
-    let dispatch_visible =
-        snap.police.caption_visible && crate::police::PoliceView::from_hud(snap, cfg).layers().2;
-    let reserved = crate::layout::regions(snap, cfg, w, h, dispatch_visible)
+    let reserved = crate::layout::overhead_reserved(snap, cfg, w, h)
         .map(|bounds| bounds.map(ScreenRect::from));
-    solve_overhead_around(inputs, w, h, gap.max(5.0), &reserved)
+    solve_overhead_around_dialogue(
+        inputs,
+        w,
+        h,
+        gap.max(5.0),
+        &reserved,
+        snap.native_subtitle_size,
+        snap.effective_dialogue_lines(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,6 +381,7 @@ pub fn draw_overhead_captions(
             height,
             hud_scale,
             1.0,
+            Locale::ZhHans,
         )?;
 
         box_inputs.push(OverheadBoxInput {
@@ -693,6 +716,156 @@ mod tests {
         }
         let mid = anim.resolved_captions()[0].screen_x;
         assert!(mid > 0.333 && mid < 0.36);
+    }
+
+    #[test]
+    fn overhead_animator_damps_sudden_stop_without_large_overshoot() {
+        let cfg = NpcOverheadConfig::default();
+        let mut anim = OverheadAnimator::default();
+        let mut t = Instant::now();
+        let mut cap = OverheadCaption {
+            entity_id: 77,
+            screen_x: 0.20,
+            screen_y: 0.40,
+            distance_m: 4.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Stop".into(),
+            translated: "停".into(),
+        };
+        anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+
+        // Ramp to high velocity across 3 samples.
+        for i in 1..=3 {
+            t += std::time::Duration::from_millis(16);
+            cap.screen_x = 0.20 + 0.04 * i as f32;
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+        }
+        let stop_x = cap.screen_x;
+        let mut max_overshoot = 0.0f32;
+        for _ in 0..30 {
+            t += std::time::Duration::from_millis(7);
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+            let x = anim.resolved_captions()[0].screen_x;
+            max_overshoot = max_overshoot.max(x - stop_x);
+        }
+        assert!(
+            max_overshoot < 0.05,
+            "sudden-stop overshoot too large: {max_overshoot}"
+        );
+        let settled = anim.resolved_captions()[0].screen_x;
+        assert!(
+            (settled - stop_x).abs() < 0.005,
+            "settled={settled}, stop_x={stop_x}"
+        );
+    }
+
+    #[test]
+    fn overhead_animator_keeps_velocity_across_30hz_interval_then_brakes_after_grace() {
+        let cfg = NpcOverheadConfig::default();
+        let mut anim = OverheadAnimator::default();
+        let mut t = Instant::now();
+        let mut cap = OverheadCaption {
+            entity_id: 88,
+            screen_x: 0.25,
+            screen_y: 0.45,
+            distance_m: 5.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Cruise".into(),
+            translated: "巡航".into(),
+        };
+        anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+
+        // Two 30Hz (33.3ms) samples establish steady horizontal velocity.
+        for i in 1..=2 {
+            t += std::time::Duration::from_micros(33_333);
+            cap.screen_x = 0.25 + 0.02 * i as f32;
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+        }
+        let steady_vel = anim.entries.get(&88).unwrap().vel_x;
+        assert!(
+            steady_vel > 0.4,
+            "expected steady velocity, got {steady_vel}"
+        );
+
+        // Render frames across the full 33.3ms inter-sample gap (and mild jitter up to 42ms)
+        // must not decay velocity.
+        for _ in 0..6 {
+            t += std::time::Duration::from_millis(7);
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+            let v = anim.entries.get(&88).unwrap().vel_x;
+            assert!(
+                (v - steady_vel).abs() < 1e-6,
+                "velocity decayed during 30Hz grace window: before={steady_vel}, now={v}"
+            );
+        }
+
+        // Once stopped past 50ms, strong exponential braking drives velocity rapidly to zero.
+        for _ in 0..25 {
+            t += std::time::Duration::from_millis(7);
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+        }
+        let braked_vel = anim.entries.get(&88).unwrap().vel_x;
+        assert!(
+            braked_vel.abs() < 1e-3,
+            "expected velocity braked near zero after >50ms stop, got {braked_vel}"
+        );
+    }
+
+    #[test]
+    fn place_hud_overhead_avoids_police_board_and_multiline_dialogue() {
+        let mut snap = HudSnapshot {
+            visible: true,
+            native_subtitle_size: NativeSubtitleSize::Large,
+            native_dialogue_active: true,
+            native_dialogue_lines: 3,
+            ..Default::default()
+        };
+        snap.police.visible = true;
+        snap.police.card_alpha = 1.0;
+        snap.police.location_text = Some("Ocean Beach".into());
+        let mut cfg = LeonidaConfig::default();
+        cfg.police.anchor = leonida_core::config::OverlayAnchor::TopLeft;
+
+        let board = crate::police::board_bounds(
+            &crate::police::PoliceView::from_hud(&snap, &cfg),
+            1920.0,
+            1080.0,
+            1.0,
+        )
+        .expect("police board should be active");
+        let board_rect = ScreenRect::from(board);
+
+        let inputs = vec![
+            OverheadBoxInput {
+                entity_id: 1,
+                anchor_x: (board.left + board.right) * 0.5,
+                anchor_y: (board.top + board.bottom) * 0.5,
+                width: 220.0,
+                height: 40.0,
+                distance_m: 4.0,
+            },
+            OverheadBoxInput {
+                entity_id: 2,
+                anchor_x: 960.0,
+                anchor_y: 820.0,
+                width: 220.0,
+                height: 40.0,
+                distance_m: 5.0,
+            },
+        ];
+        let placed = place_hud_overhead(&inputs, 1920.0, 1080.0, 10.0, &snap, &cfg);
+        assert_eq!(placed.len(), 2);
+        let p1 = placed.iter().find(|p| p.entity_id == 1).unwrap();
+        assert!(!p1.rect.intersects(&board_rect, 0.0));
+        let p2 = placed.iter().find(|p| p.entity_id == 2).unwrap();
+        let limit = leonida_core::caption_layout::dialogue_top_for_lines(
+            1080.0,
+            NativeSubtitleSize::Large,
+            3,
+        );
+        assert!(p2.rect.y + p2.rect.h <= limit);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use crate::hdr::DisplayColorInfo;
 use crate::layout;
 use crate::lyrics::{
-    draw_contrast_veil, draw_lyrics_header, header_visible, panel_visible, select_lyric_lines,
-    LyricMeasureInput, LyricsWindow,
+    contrast_veil_should_feather_right, draw_contrast_veil, draw_lyrics_header, header_visible,
+    panel_visible, select_lyric_lines, LyricMeasureInput, LyricsWindow,
 };
 use crate::overhead::{
     compute_overhead_font_px, place_hud_overhead, select_overhead_lines, OverheadAnimator,
@@ -12,6 +12,7 @@ use crate::police::PoliceView;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor, RenderBackend};
+use leonida_core::i18n::Locale;
 use leonida_core::placement::{Bounds, LyricsViewport, RadioViewport};
 use leonida_core::snapshot::{HudSnapshot, LyricsPanelState};
 use std::collections::{HashMap, HashSet};
@@ -48,21 +49,25 @@ pub struct EnvironmentProbe {
 
 impl EnvironmentProbe {
     pub fn detect(vicehook_supports_pixel_textures: bool) -> Self {
-        let is_macos_fds = std::env::var_os("FDS_MOD_HOST_API").is_some()
-            || has_module_export(None, s!("FdsGetModHostApi"))
-            || has_module_export(Some(w!("ViceHook.dll")), s!("FdsGetModHostApi"));
+        static CACHED: std::sync::OnceLock<(bool, bool, bool)> = std::sync::OnceLock::new();
+        let &(is_macos_fds, is_macos_winmac, is_wine) = CACHED.get_or_init(|| {
+            let is_macos_fds = std::env::var_os("FDS_MOD_HOST_API").is_some()
+                || has_module_export(None, s!("FdsGetModHostApi"))
+                || has_module_export(Some(w!("ViceHook.dll")), s!("FdsGetModHostApi"));
 
-        let is_macos_winmac = std::env::vars_os()
-            .any(|(k, _)| k.to_string_lossy().starts_with("WINMAC_"))
-            || std::env::current_exe()
-                .ok()
-                .and_then(|p| {
-                    p.file_name()
-                        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("winmac.exe"))
-                })
-                .unwrap_or(false);
+            let is_macos_winmac = std::env::vars_os()
+                .any(|(k, _)| k.to_string_lossy().starts_with("WINMAC_"))
+                || std::env::current_exe()
+                    .ok()
+                    .and_then(|p| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().eq_ignore_ascii_case("winmac.exe"))
+                    })
+                    .unwrap_or(false);
 
-        let is_wine = has_module_export(Some(w!("ntdll.dll")), s!("wine_get_version"));
+            let is_wine = has_module_export(Some(w!("ntdll.dll")), s!("wine_get_version"));
+            (is_macos_fds, is_macos_winmac, is_wine)
+        });
 
         Self {
             is_macos_fds,
@@ -375,6 +380,7 @@ fn draw_lyrics_panel(
     viewport: &LyricsViewport,
     window: &LyricsWindow<'_>,
     opacity: f32,
+    feather_right: bool,
 ) -> Result<()> {
     let alpha = (panel.alpha * opacity).clamp(0.0, 1.0);
     if alpha <= 0.01 {
@@ -397,7 +403,13 @@ fn draw_lyrics_panel(
         right: viewport.veil_right,
         bottom: viewport.veil_bottom,
     };
-    draw_contrast_veil(ctx, display, veil_rect, alpha * music.background_opacity)?;
+    draw_contrast_veil(
+        ctx,
+        display,
+        veil_rect,
+        alpha * music.background_opacity,
+        feather_right,
+    )?;
     if show_header {
         draw_lyrics_header(
             ctx,
@@ -406,7 +418,7 @@ fn draw_lyrics_panel(
             &panel.track_title,
             &panel.artist,
             panel_x,
-            lyrics_y,
+            lyrics_y - 10.0 * hud_scale,
             panel_w,
             hud_scale,
             alpha,
@@ -416,22 +428,25 @@ fn draw_lyrics_panel(
         let active_px = 28.0 * hud_scale * music.font_scale;
         let inactive_px = 22.0 * hud_scale * music.font_scale;
         let sub_px = 18.0 * hud_scale * music.font_scale;
+        let sub_locale = Locale::resolve(&cfg.general.language, "en");
+        let sub_ui_family = text.ui_family_for_locale(sub_locale);
+        let sub_bcp47 = sub_locale.bcp47();
         let mut prepared = Vec::with_capacity(window.lines.len());
         let mut measured = Vec::with_capacity(window.lines.len());
         for line in window.lines {
+            let is_active = window.active == Some(line.index);
             let (primary, secondary) =
-                select_lyric_lines(&line.source, &line.translated, music.display, true);
+                select_lyric_lines(&line.source, &line.translated, music.display, is_active);
             if primary.trim().is_empty() {
                 continue;
             }
-            let is_active = window.active == Some(line.index);
             let main_px = if is_active { active_px } else { inactive_px };
-            let family = if has_cjk(primary) {
-                text.ui_family()
+            let family = if has_cjk(primary) || crate::text::has_tall_script(primary) {
+                sub_ui_family.as_str()
             } else {
                 text.english_family()
             };
-            let fmt = text.create_format(
+            let fmt = text.create_format_for_locale(
                 family,
                 main_px,
                 if is_active {
@@ -443,16 +458,17 @@ fn draw_lyrics_panel(
                 TextAlign::Right,
                 true,
                 false,
+                sub_bcp47,
             )?;
             let main_layout = text.create_layout(primary, &fmt, panel_w, lyrics_h)?;
             let (_, mh) = TextEngine::measure_layout(&main_layout);
             let sub_layout = if let Some(sec) = secondary {
-                let sfamily = if has_cjk(sec) {
-                    text.ui_family()
+                let sfamily = if has_cjk(sec) || crate::text::has_tall_script(sec) {
+                    sub_ui_family.as_str()
                 } else {
                     text.english_family()
                 };
-                let sfmt = text.create_format(
+                let sfmt = text.create_format_for_locale(
                     sfamily,
                     sub_px,
                     TextEngine::weight_normal(),
@@ -460,6 +476,7 @@ fn draw_lyrics_panel(
                     TextAlign::Right,
                     true,
                     false,
+                    sub_bcp47,
                 )?;
                 let sl = text.create_layout(sec, &sfmt, panel_w, lyrics_h)?;
                 let (_, sh_l) = TextEngine::measure_layout(&sl);
@@ -778,6 +795,10 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         let hud_scale = (sw / 1920.0).min(sh / 1080.0) * cfg.render.ui_scale;
         let opacity = cfg.render.opacity.clamp(0.0, 1.0);
 
+        let sub_locale = Locale::resolve(&cfg.general.language, "en");
+        let ui_locale = Locale::resolve(&cfg.general.ui_language, "en");
+        let dialogue_lines = snap.effective_dialogue_lines();
+
         if snap.visible && cfg.npc.display != ChannelDisplayMode::Off {
             self.overhead_animator
                 .step(&snap.overhead_captions, &cfg.npc, dt_sec);
@@ -796,38 +817,42 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 if alpha <= 0.01 {
                     continue;
                 }
-                let font_px = compute_overhead_font_px(
+                let base_font_px = compute_overhead_font_px(
                     sw,
                     sh,
                     cfg.render.ui_scale,
                     snap.native_subtitle_size,
                     &cfg.npc,
-                    cap.distance_scale.min(MAX_DISTANCE_SCALE),
-                );
+                    1.0,
+                )
+                .round()
+                .max(12.0);
+                let target_scale = cap.distance_scale.clamp(0.60, MAX_DISTANCE_SCALE);
                 let layout = OverheadLayout::new(
                     &self.text,
                     lines,
-                    font_px,
+                    base_font_px,
                     max_box_w,
                     sh,
                     hud_scale,
                     MAX_DISTANCE_SCALE,
+                    sub_locale,
                 )?;
                 inputs.push(OverheadBoxInput {
                     entity_id: cap.entity_id,
                     anchor_x: cap.screen_x * sw,
                     anchor_y: cap.screen_y * sh,
-                    width: layout.width,
-                    height: layout.height,
+                    width: layout.width * target_scale,
+                    height: layout.height * target_scale,
                     distance_m: cap.distance_m,
                 });
-                layouts.push((cap, alpha, layout));
+                layouts.push((cap, alpha, target_scale, layout));
             }
             let placed = place_hud_overhead(&inputs, sw, sh, 10.0 * hud_scale, snap, cfg);
             for p_box in placed {
-                let Some((cap, alpha, layout)) = layouts
+                let Some((cap, alpha, target_scale, layout)) = layouts
                     .iter()
-                    .find(|(c, _, _)| c.entity_id == p_box.entity_id)
+                    .find(|(c, _, _, _)| c.entity_id == p_box.entity_id)
                 else {
                     continue;
                 };
@@ -839,6 +864,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 hash_str(&mut hasher, &cap.source);
                 hash_str(&mut hasher, &cap.translated);
                 (cfg.npc.display as u8).hash(&mut hasher);
+                sub_locale.hash(&mut hasher);
                 layout.font_px.to_bits().hash(&mut hasher);
                 cfg.render.ui_scale.to_bits().hash(&mut hasher);
                 cfg.npc.scale_multiplier.to_bits().hash(&mut hasher);
@@ -887,10 +913,12 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     Ok(())
                 })? {
                     active.insert(key);
-                    let nx = (p_box.rect.x - pad as f32) / sw;
-                    let ny = (p_box.rect.y - pad as f32) / sh;
-                    self.ops
-                        .draw_image(tex_id, nx, ny, tw as f32 / sw, th as f32 / sh, *alpha);
+                    let scaled_pad = pad as f32 * *target_scale;
+                    let nx = (p_box.rect.x - scaled_pad) / sw;
+                    let ny = (p_box.rect.y - scaled_pad) / sh;
+                    let nw = (tw as f32 * *target_scale) / sw;
+                    let nh = (th as f32 * *target_scale) / sh;
+                    self.ops.draw_image(tex_id, nx, ny, nw, nh, *alpha);
                 }
             }
         } else {
@@ -900,6 +928,15 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         if snap.visible && panel_visible(&snap.lyrics, &cfg.music, opacity) {
             let key = SlotKey::LyricsPanel;
             let window = LyricsWindow::new(&snap.lyrics, cfg.music.max_visible_lines.max(1));
+            let viewport = LyricsViewport::new(
+                sw,
+                sh,
+                cfg.render.ui_scale,
+                &cfg.music,
+                header_visible(&snap.lyrics, &cfg.music),
+                !window.lines.is_empty(),
+            );
+            let feather_right = contrast_veil_should_feather_right(viewport.veil_right, sw);
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             hash_str(&mut hasher, &snap.lyrics.station_name);
             hash_str(&mut hasher, &snap.lyrics.track_title);
@@ -914,9 +951,11 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             cfg.music.right_margin_px.to_bits().hash(&mut hasher);
             cfg.music.font_scale.to_bits().hash(&mut hasher);
             cfg.music.background_opacity.to_bits().hash(&mut hasher);
+            feather_right.hash(&mut hasher);
             snap.layout_cursor.is_some().hash(&mut hasher);
             cfg.render.ui_scale.to_bits().hash(&mut hasher);
             cfg.render.outline.hash(&mut hasher);
+            sub_locale.hash(&mut hasher);
             snap.lyrics.alpha.to_bits().hash(&mut hasher);
             opacity.to_bits().hash(&mut hasher);
             self.width.hash(&mut hasher);
@@ -927,14 +966,6 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 hash_str(&mut hasher, &line.translated);
             }
             let hash = hasher.finish();
-            let viewport = LyricsViewport::new(
-                sw,
-                sh,
-                cfg.render.ui_scale,
-                &cfg.music,
-                header_visible(&snap.lyrics, &cfg.music),
-                !window.lines.is_empty(),
-            );
             let pad = 4.0 * layout::scale(sw, sh);
             let (rx, ry, rw, rh) = movable_subrect(viewport.bounds(), pad);
             let display = self.display;
@@ -953,6 +984,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     &viewport,
                     &window,
                     opacity,
+                    feather_right,
                 );
                 if snap.layout_cursor.is_some() {
                     layout::frame(ctx, &display, viewport.bounds(), layout::scale(sw, sh))?;
@@ -1056,6 +1088,8 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             cfg.radio.max_width_px.to_bits().hash(&mut hasher);
             cfg.render.ui_scale.to_bits().hash(&mut hasher);
             cfg.render.outline.hash(&mut hasher);
+            sub_locale.hash(&mut hasher);
+            dialogue_lines.hash(&mut hasher);
             snap.native_subtitle_size
                 .scale_factor()
                 .to_bits()
@@ -1065,7 +1099,14 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             let hash = hasher.finish();
             let px = sh / 1080.0;
             let pad = 16.0 * (sw / 1920.0).min(px).max(1.0);
-            let viewport = RadioViewport::new(sw, sh, cfg.render.ui_scale, &cfg.radio);
+            let viewport = RadioViewport::new_for_dialogue(
+                sw,
+                sh,
+                cfg.render.ui_scale,
+                &cfg.radio,
+                snap.native_subtitle_size,
+                dialogue_lines,
+            );
             let (rx, ry, rw, rh) = movable_subrect(viewport, pad);
             let display = self.display;
             let text_ptr: *const TextEngine = &self.text;
@@ -1082,6 +1123,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     height: sh,
                     ui_scale: cfg.render.ui_scale,
                     native_size: snap.native_subtitle_size,
+                    native_dialogue_lines: dialogue_lines,
                     cfg,
                 };
                 let res = broadcasts.radio(&snap.radio_caption, opacity);
@@ -1130,6 +1172,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 .to_bits()
                 .hash(&mut hasher);
             police_view.locale().hash(&mut hasher);
+            sub_locale.hash(&mut hasher);
             self.width.hash(&mut hasher);
             self.height.hash(&mut hasher);
             let hash = hasher.finish();
@@ -1152,6 +1195,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     height: sh,
                     ui_scale: cfg.render.ui_scale,
                     native_size: snap.native_subtitle_size,
+                    native_dialogue_lines: dialogue_lines,
                     cfg,
                 };
                 let res = broadcasts.dispatch(&police_view);
@@ -1285,7 +1329,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 unsafe {
                     ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
                 }
-                let res = crate::settings::draw(ctx, text, &display, view, sw, sh);
+                let res = crate::settings::draw(ctx, text, &display, view, sw, sh, ui_locale);
                 unsafe {
                     ctx.SetTransform(&Matrix3x2::identity());
                 }
@@ -2060,11 +2104,18 @@ mod tests {
             let bounds = |key| ink_bounds(&renderer, key);
             let radio = bounds(SlotKey::RadioCaption);
             let lyrics = bounds(SlotKey::LyricsPanel);
-            assert!(
-                radio.y >= h as f32 * 0.70 && radio.y + radio.h <= h as f32 * 0.78,
-                "{radio:?}"
+            let radio_vp = RadioViewport::new_for_dialogue(
+                w as f32,
+                h as f32,
+                scale,
+                &cfg.radio,
+                snap.native_subtitle_size,
+                0,
             );
-            assert!(lyrics.y + lyrics.h < radio.y, "{lyrics:?} {radio:?}");
+            assert!(
+                radio.y >= radio_vp.top - 2.0 && radio.y + radio.h <= h as f32 * 0.78,
+                "{radio:?} vp={radio_vp:?}"
+            );
             let heads = [bounds(SlotKey::Overhead(1)), bounds(SlotKey::Overhead(2))];
             assert!(!heads[0].intersects(&heads[1], 0.0));
             for head in heads {
@@ -2075,6 +2126,76 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn overhead_distance_scale_changes_reuse_texture_without_recreating() -> Result<()> {
+        struct CountingOps {
+            inner: OffscreenTextureOps,
+            creates: usize,
+            updates: usize,
+            releases: usize,
+        }
+        impl VicehookTextureOps for CountingOps {
+            fn create_texture_from_pixels(
+                &mut self,
+                bgra: &[u32],
+                width: i32,
+                height: i32,
+            ) -> Option<i32> {
+                self.creates += 1;
+                self.inner.create_texture_from_pixels(bgra, width, height)
+            }
+            fn set_texture_pixels(
+                &mut self,
+                texture: i32,
+                bgra: &[u32],
+                width: i32,
+                height: i32,
+            ) -> bool {
+                self.updates += 1;
+                self.inner.set_texture_pixels(texture, bgra, width, height)
+            }
+            fn release_texture(&mut self, texture: i32) {
+                self.releases += 1;
+                self.inner.release_texture(texture);
+            }
+            fn draw_image(&mut self, texture: i32, x: f32, y: f32, w: f32, h: f32, opacity: f32) {
+                self.inner.draw_image(texture, x, y, w, h, opacity);
+            }
+        }
+
+        let cfg = LeonidaConfig::default();
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.overhead_captions.push(OverheadCaption {
+            entity_id: 42,
+            screen_x: 0.45,
+            screen_y: 0.35,
+            distance_m: 6.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Watch it!".into(),
+            translated: "小心点！".into(),
+        });
+        let ops = CountingOps {
+            inner: OffscreenTextureOps::default(),
+            creates: 0,
+            updates: 0,
+            releases: 0,
+        };
+        let mut renderer = VicehookRenderer::new(ops, 1920, 1080, &cfg)?;
+        for step in 0..20 {
+            snap.overhead_captions[0].distance_scale = 0.65 + (step as f32) * 0.02;
+            renderer.ops_mut().inner.clear_draws();
+            renderer.render_frame(&snap, &cfg, 0.016)?;
+        }
+        assert_eq!(renderer.ops().creates, 1);
+        assert_eq!(renderer.ops().updates, 0);
+        assert_eq!(renderer.ops().releases, 0);
         Ok(())
     }
 

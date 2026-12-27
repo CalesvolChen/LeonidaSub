@@ -788,7 +788,8 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
             has_overhead,
             hud_animating,
         );
-        if want_window_visible != is_shown {
+        let actually_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        if want_window_visible != is_shown || (want_window_visible && !actually_visible) {
             unsafe {
                 let _ = ShowWindowAsync(
                     hwnd,

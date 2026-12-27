@@ -15,9 +15,9 @@ use visual_slots::*;
 use crate::hdr::{detect_display_color_info, DisplayColorInfo};
 use crate::layout;
 use crate::lyrics::{
-    draw_contrast_veil, draw_lyrics_header, header_visible, panel_visible, select_lyric_lines,
-    LyricMeasureInput, LyricsWindow, LYRICS_FAST_SCROLL_DURATION_SEC, LYRICS_OPACITY_DURATION_SEC,
-    LYRICS_SCROLL_DURATION_SEC,
+    contrast_veil_should_feather_right, draw_contrast_veil, draw_lyrics_header, header_visible,
+    panel_visible, select_lyric_lines, LyricMeasureInput, LyricsWindow,
+    LYRICS_FAST_SCROLL_DURATION_SEC, LYRICS_OPACITY_DURATION_SEC, LYRICS_SCROLL_DURATION_SEC,
 };
 use crate::overhead::{
     compute_overhead_font_px, place_hud_overhead, select_overhead_lines, OverheadAnimator,
@@ -28,6 +28,7 @@ use crate::radio::Broadcasts;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
+use leonida_core::i18n::Locale;
 use leonida_core::placement::{LyricsViewport, MAX_LYRICS_LINE_SURFACE_W};
 use leonida_core::snapshot::HudSnapshot;
 use std::collections::hash_map::DefaultHasher;
@@ -508,6 +509,7 @@ impl DCompRenderer {
             .min(MAX_OVERHEAD_SURFACE_W as f32 - 2.0 * pad_px)
             .max(1.0);
 
+        let sub_locale = Locale::resolve(&cfg.general.language, "en");
         let resolved = self.overhead_anim.resolved_captions();
         let limit = cfg.npc.max_simultaneous.clamp(1, MAX_OVERHEAD_SLOTS);
 
@@ -550,6 +552,7 @@ impl DCompRenderer {
             let mut hasher = DefaultHasher::new();
             primary_str.hash(&mut hasher);
             secondary_str.hash(&mut hasher);
+            sub_locale.hash(&mut hasher);
             let cache_key = OverheadCacheKey {
                 outline: cfg.render.outline,
                 entity_id: cap.entity_id,
@@ -573,6 +576,7 @@ impl DCompRenderer {
                     h,
                     hud_scale,
                     MAX_DISTANCE_SCALE,
+                    sub_locale,
                 )?,
             };
 
@@ -913,6 +917,30 @@ impl DCompRenderer {
             return Ok(false);
         }
 
+        let w = self.width as f32;
+        let h = self.height as f32;
+        let LyricsViewport {
+            hud_scale,
+            pad_x,
+            pad_y,
+            panel_x,
+            panel_w,
+            lyrics_y,
+            lyrics_h,
+            veil_left,
+            veil_right,
+            veil_top,
+            veil_bottom,
+        } = LyricsViewport::new(
+            w,
+            h,
+            cfg.render.ui_scale,
+            &cfg.music,
+            header,
+            !window.lines.is_empty(),
+        );
+        let feather_right = contrast_veil_should_feather_right(veil_right, w);
+
         let LyricsHashes {
             track: track_hash,
             chrome: chrome_hash,
@@ -925,6 +953,7 @@ impl DCompRenderer {
             (self.width, self.height),
             self.display_info.white_scale,
             panel_alpha,
+            feather_right,
         );
 
         let cached = self.lyrics_tree.visible && state_hash == self.lyrics_tree.last_state_hash;
@@ -948,29 +977,6 @@ impl DCompRenderer {
         } else {
             (LYRICS_SCROLL_DURATION_SEC, LYRICS_OPACITY_DURATION_SEC)
         };
-
-        let w = self.width as f32;
-        let h = self.height as f32;
-        let LyricsViewport {
-            hud_scale,
-            pad_x,
-            pad_y,
-            panel_x,
-            panel_w,
-            lyrics_y,
-            lyrics_h,
-            veil_left,
-            veil_right,
-            veil_top,
-            veil_bottom,
-        } = LyricsViewport::new(
-            w,
-            h,
-            cfg.render.ui_scale,
-            &cfg.music,
-            header,
-            !window.lines.is_empty(),
-        );
 
         // Move cached chrome and scrolling text together.
         unsafe {
@@ -1067,6 +1073,7 @@ impl DCompRenderer {
                     bottom: chrome_h as f32,
                 },
                 cfg.music.background_opacity,
+                feather_right,
             );
             if header {
                 let local_panel_x = panel_x - veil_left;
@@ -1141,6 +1148,10 @@ impl DCompRenderer {
         let mut prepared = Vec::with_capacity(window.lines.len());
         let mut measure_inputs = Vec::with_capacity(window.lines.len());
 
+        let sub_locale = Locale::resolve(&cfg.general.language, "en");
+        let sub_ui_family = self.text_engine.ui_family_for_locale(sub_locale);
+        let sub_bcp47 = sub_locale.bcp47();
+
         for line in window.lines {
             let is_active = window.active == Some(line.index);
             let (primary_str, secondary_str) =
@@ -1149,17 +1160,14 @@ impl DCompRenderer {
                 continue;
             }
 
-            let p_px = if has_cjk(primary_str) {
-                main_font_px
-            } else {
-                english_font_px
-            };
-            let p_fam = if has_cjk(primary_str) {
-                self.text_engine.ui_family()
+            let p_cjk = has_cjk(primary_str);
+            let p_px = if p_cjk { main_font_px } else { english_font_px };
+            let p_fam = if p_cjk || crate::text::has_tall_script(primary_str) {
+                sub_ui_family.as_str()
             } else {
                 self.text_engine.english_family()
             };
-            let p_fmt = self.text_engine.create_format(
+            let p_fmt = self.text_engine.create_format_for_locale(
                 p_fam,
                 p_px,
                 if is_active {
@@ -1171,6 +1179,7 @@ impl DCompRenderer {
                 TextAlign::Right,
                 true,
                 false,
+                sub_bcp47,
             )?;
             let p_layout =
                 self.text_engine
@@ -1178,19 +1187,21 @@ impl DCompRenderer {
             let (_, ph) = TextEngine::measure_layout(&p_layout);
 
             let (sec_layout, sh) = if let Some(sec) = secondary_str {
-                let s_fam = if has_cjk(sec) {
-                    self.text_engine.ui_family()
+                let s_cjk = has_cjk(sec);
+                let s_fam = if s_cjk || crate::text::has_tall_script(sec) {
+                    sub_ui_family.as_str()
                 } else {
                     self.text_engine.english_family()
                 };
-                let s_fmt = self.text_engine.create_format(
+                let s_fmt = self.text_engine.create_format_for_locale(
                     s_fam,
                     secondary_font_px,
                     TextEngine::weight_normal(),
-                    !has_cjk(sec),
+                    !s_cjk,
                     TextAlign::Right,
                     true,
                     false,
+                    sub_bcp47,
                 )?;
                 let sl =
                     self.text_engine
@@ -1213,6 +1224,7 @@ impl DCompRenderer {
             secondary_str.hash(&mut th);
             let cache_key = LyricsLineCacheKey {
                 outline: cfg.render.outline,
+                sub_locale,
                 track_hash,
                 line_index: line.index,
                 text_hash: th.finish(),
@@ -1825,6 +1837,7 @@ pub(crate) fn draw_lyrics_inline(
             bottom: veil_bottom,
         },
         panel_alpha * cfg.music.background_opacity,
+        contrast_veil_should_feather_right(veil_right, width),
     );
     if header {
         let _ = draw_lyrics_header(
@@ -1862,6 +1875,10 @@ pub(crate) fn draw_lyrics_inline(
     let mut prepared = Vec::with_capacity(window.lines.len());
     let mut measure_inputs = Vec::with_capacity(window.lines.len());
 
+    let sub_locale = Locale::resolve(&cfg.general.language, "en");
+    let sub_ui_family = text_engine.ui_family_for_locale(sub_locale);
+    let sub_bcp47 = sub_locale.bcp47();
+
     for line in window.lines {
         let is_active = window.active == Some(line.index);
         let (primary_str, secondary_str) =
@@ -1870,17 +1887,14 @@ pub(crate) fn draw_lyrics_inline(
             continue;
         }
 
-        let p_px = if has_cjk(primary_str) {
-            main_font_px
-        } else {
-            english_font_px
-        };
-        let p_fam = if has_cjk(primary_str) {
-            text_engine.ui_family()
+        let p_cjk = has_cjk(primary_str);
+        let p_px = if p_cjk { main_font_px } else { english_font_px };
+        let p_fam = if p_cjk || crate::text::has_tall_script(primary_str) {
+            sub_ui_family.as_str()
         } else {
             text_engine.english_family()
         };
-        let p_fmt = text_engine.create_format(
+        let p_fmt = text_engine.create_format_for_locale(
             p_fam,
             p_px,
             if is_active {
@@ -1892,24 +1906,27 @@ pub(crate) fn draw_lyrics_inline(
             TextAlign::Right,
             true,
             false,
+            sub_bcp47,
         )?;
         let p_layout = text_engine.create_layout(primary_str, &p_fmt, text_w, p_px * 8.0)?;
         let (_, ph) = TextEngine::measure_layout(&p_layout);
 
         let (sec_layout, sh) = if let Some(sec) = secondary_str {
-            let s_fam = if has_cjk(sec) {
-                text_engine.ui_family()
+            let s_cjk = has_cjk(sec);
+            let s_fam = if s_cjk || crate::text::has_tall_script(sec) {
+                sub_ui_family.as_str()
             } else {
                 text_engine.english_family()
             };
-            let s_fmt = text_engine.create_format(
+            let s_fmt = text_engine.create_format_for_locale(
                 s_fam,
                 secondary_font_px,
                 TextEngine::weight_normal(),
-                !has_cjk(sec),
+                !s_cjk,
                 TextAlign::Right,
                 true,
                 false,
+                sub_bcp47,
             )?;
             let sl = text_engine.create_layout(sec, &s_fmt, text_w, secondary_font_px * 8.0)?;
             let (_, sh_raw) = TextEngine::measure_layout(&sl);
@@ -2046,6 +2063,7 @@ pub(crate) fn draw_overhead_inline(
         .min(MAX_OVERHEAD_SURFACE_W as f32 - 2.0 * pad_px)
         .max(1.0);
 
+    let sub_locale = Locale::resolve(&cfg.general.language, "en");
     let resolved = overhead_anim.resolved_captions();
     let limit = cfg.npc.max_simultaneous.clamp(1, MAX_OVERHEAD_SLOTS);
 
@@ -2091,6 +2109,7 @@ pub(crate) fn draw_overhead_inline(
             height,
             hud_scale,
             MAX_DISTANCE_SCALE,
+            sub_locale,
         )?;
 
         box_inputs.push(OverheadBoxInput {
@@ -2187,9 +2206,11 @@ pub fn draw_hud_layers(
     if width <= 0.0 || height <= 0.0 {
         return Ok(());
     }
+    let ui_locale = Locale::resolve(&cfg.general.ui_language, "en");
     let settings = || {
         if let Some(panel) = &snap.settings {
-            crate::settings::draw(ctx, text, display, panel, width, height).context("settings")?;
+            crate::settings::draw(ctx, text, display, panel, width, height, ui_locale)
+                .context("settings")?;
         }
         Ok(())
     };
@@ -2205,6 +2226,7 @@ pub fn draw_hud_layers(
         height,
         ui_scale,
         native_size: snap.native_subtitle_size,
+        native_dialogue_lines: snap.effective_dialogue_lines(),
         cfg,
     };
     let view = PoliceView::from_hud(snap, cfg);
@@ -2247,8 +2269,16 @@ mod tests {
             (2160.0, 2.0, 920.0, 130.0),
             (2160.0, 5.0, 1160.0, 397.0),
         ] {
-            let layout =
-                OverheadLayout::new(&text, lines, size, width, height, scale, MAX_DISTANCE_SCALE)?;
+            let layout = OverheadLayout::new(
+                &text,
+                lines,
+                size,
+                width,
+                height,
+                scale,
+                MAX_DISTANCE_SCALE,
+                Locale::ZhHans,
+            )?;
             let pad = 12.0 * scale;
             let (w, h) = overhead_surface_size(layout.width, layout.height, pad);
             assert!(w <= MAX_OVERHEAD_SURFACE_W);
@@ -2332,7 +2362,23 @@ mod tests {
         };
         let key = |panel: &LyricsPanelState, cfg: &LeonidaConfig, width| {
             let window = LyricsWindow::new(panel, cfg.music.max_visible_lines);
-            LyricsHashes::new(panel, &window, cfg, (width, 1080), 1.0, 1.0)
+            let vp = LyricsViewport::new(
+                width as f32,
+                1080.0,
+                cfg.render.ui_scale,
+                &cfg.music,
+                header_visible(panel, &cfg.music),
+                !window.lines.is_empty(),
+            );
+            LyricsHashes::new(
+                panel,
+                &window,
+                cfg,
+                (width, 1080),
+                1.0,
+                1.0,
+                contrast_veil_should_feather_right(vp.veil_right, width as f32),
+            )
         };
         let mut cfg = LeonidaConfig::default();
         let initial = key(&panel, &cfg, 1920);
@@ -2385,6 +2431,10 @@ mod tests {
         assert_ne!(switched.chrome, toggled.chrome);
         assert_ne!(switched.state, toggled.state);
         assert_eq!(switched.track, toggled.track);
+        cfg.general.language = "ja".into();
+        let relocalized = key(&panel, &cfg, 1440);
+        assert_ne!(toggled.state, relocalized.state);
+        assert_eq!(toggled.chrome, relocalized.chrome);
     }
 
     #[test]

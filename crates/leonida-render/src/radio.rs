@@ -7,7 +7,9 @@ use crate::overhead::{
 use crate::police::PoliceView;
 use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
+use leonida_core::caption_layout::RadioBand;
 use leonida_core::config::{LeonidaConfig, RadioCaptionConfig};
+use leonida_core::i18n::Locale;
 use leonida_core::placement::{Bounds, RadioViewport};
 use leonida_core::snapshot::{NativeSubtitleSize, RadioCaptionState};
 use windows::Win32::Graphics::Direct2D::{
@@ -69,6 +71,7 @@ pub(crate) struct Broadcasts<'a> {
     pub height: f32,
     pub ui_scale: f32,
     pub native_size: NativeSubtitleSize,
+    pub native_dialogue_lines: u8,
     pub cfg: &'a LeonidaConfig,
 }
 
@@ -97,24 +100,40 @@ impl Broadcasts<'_> {
         if !state.visible {
             return Ok(());
         }
-        let bounds = RadioViewport::new(self.width, self.height, self.ui_scale, &self.cfg.radio);
+        let bounds = RadioViewport::new_for_dialogue(
+            self.width,
+            self.height,
+            self.ui_scale,
+            &self.cfg.radio,
+            self.native_size,
+            self.native_dialogue_lines,
+        );
+        let band = RadioBand::new_for_dialogue(
+            self.height,
+            self.cfg.radio.bottom_margin_px,
+            self.native_size,
+            self.native_dialogue_lines,
+        );
+        let clip_bottom =
+            (bounds.bottom + (band.clip_bottom - band.baseline_bottom)).min(self.height);
         self.draw(Line {
             lines: select_caption_lines(&state.source, &state.translated, self.cfg.radio.display),
             speaker: sanitize_speaker_label(state.speaker.as_deref(), &state.station_name),
             opacity: state.alpha * opacity,
             bounds,
-            clip_bottom: bounds.radio_clip_bottom(self.height),
+            clip_bottom,
         })
     }
 
     pub fn dispatch(&self, view: &PoliceView) -> Result<()> {
         let (lines, opacity) = view.speech();
         let speaker = dispatch_speaker(view.locale());
+        let bounds = Bounds::dispatch(self.width, self.height, self.ui_scale, self.cfg);
         self.draw(Line {
             lines,
             speaker: Some(speaker),
             opacity,
-            bounds: Bounds::dispatch(self.width, self.height, self.ui_scale, self.cfg),
+            bounds,
             clip_bottom: self.height,
         })
     }
@@ -146,21 +165,32 @@ impl Broadcasts<'_> {
         };
         let speaker_len = prefix.encode_utf16().count() as u32;
         let main = format!("{prefix}{primary}");
+        let locale = Locale::resolve(&self.cfg.general.language, "en");
+        let family = self.text.native_family_for_locale(locale);
+        let bcp47 = locale.bcp47();
+        let is_tall = crate::text::has_tall_script(&main)
+            || secondary.is_some_and(crate::text::has_tall_script);
         let format = |size: f32| -> Result<IDWriteTextFormat> {
-            let format = self.text.create_format(
-                self.text.native_family(),
+            let format = self.text.create_format_for_locale(
+                &family,
                 size,
                 TextEngine::weight_normal(),
                 false,
                 TextAlign::Center,
                 true,
                 true,
+                bcp47,
             )?;
+            let (line_spacing, baseline) = if is_tall {
+                (1.55 * size, 1.18 * size)
+            } else {
+                (1.115 * size, 0.905 * size)
+            };
             unsafe {
                 format.SetLineSpacing(
                     DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                    1.115 * size,
-                    0.905 * size,
+                    line_spacing,
+                    baseline,
                 )?;
             }
             Ok(format)
@@ -197,10 +227,15 @@ impl Broadcasts<'_> {
         let top = end / scale - rows.height;
         let r = (px * 0.065).clamp(1.2, 2.4);
         let shadow = (px * 0.08).clamp(1.2, 2.8);
+        let clip_top = if is_tall {
+            (start - 0.35 * px * scale).max(0.0).floor()
+        } else {
+            start.ceil()
+        };
         let guard = D2D_RECT_F {
             left: 0.0,
             right: self.width,
-            top: start.ceil(),
+            top: clip_top,
             bottom: line.clip_bottom,
         };
         unsafe {
@@ -282,5 +317,20 @@ mod tests {
         assert_ne!(dispatch_speaker(Locale::Ja), "警频");
         assert_ne!(dispatch_speaker(Locale::De), "警频");
         assert_ne!(dispatch_speaker(Locale::ZhHant), "警频");
+    }
+
+    #[test]
+    fn dispatch_bounds_stay_continuous_at_720p_high_scale() {
+        let mut cfg = LeonidaConfig::default();
+        cfg.render.ui_scale = 1.6;
+        let default_bounds = Bounds::dispatch(1280.0, 720.0, cfg.render.ui_scale, &cfg);
+        cfg.police.caption_offset_y = 0.001;
+        let nudged_bounds = Bounds::dispatch(1280.0, 720.0, cfg.render.ui_scale, &cfg);
+        let default_h = default_bounds.bottom - default_bounds.top;
+        let nudged_h = nudged_bounds.bottom - nudged_bounds.top;
+        assert!(
+            (default_h - nudged_h).abs() < 1e-3,
+            "dispatch height should not jump on tiny drag: default={default_h}, nudged={nudged_h}"
+        );
     }
 }

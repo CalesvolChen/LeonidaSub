@@ -257,6 +257,9 @@ impl Session {
         }
         if self.settings.open {
             vh.hold_game_pad(module, "LeonidaSub", XINPUT_PAD_NAV_MASK);
+            if mask != 0 && self.input_owner.is_none() {
+                unsafe { (vh.api().block_game_input)(mask) };
+            }
         } else if editing && self.owns_input(vh) {
             vh.hold_game_pad(module, "LeonidaSub", 0x2000);
             if mask != 0 && self.input_owner.is_none() {
@@ -331,7 +334,7 @@ impl Session {
     }
 
     fn poll_gamepad_nav(&mut self, vh: &ViceHook, in_view: bool) -> Vec<Chord> {
-        if !in_view {
+        if !in_view || !self.input_hwnd.is_some_and(input::accepts_input) {
             self.last_pad_buttons = 0;
             return Vec::new();
         }
@@ -451,7 +454,8 @@ impl Session {
                     .line("Diagnostics exported to LeonidaSub.diag.txt");
             }
             Err(err) => {
-                self.diag_notice = Some((Message::DiagError, true));
+                self.settings.diag_failed();
+                self.diag_notice = None;
                 self.engine
                     .logger
                     .line(&format!("Diagnostics export failed: {err}"));

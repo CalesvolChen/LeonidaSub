@@ -4,9 +4,9 @@ use leonida_core::config::HdrWhiteLevelMode;
 use windows::core::Interface;
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
-    DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_HEADER,
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
-    QDC_ONLY_ACTIVE_PATHS,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, LUID, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
@@ -138,6 +138,7 @@ pub fn detect_display_color_info(
     let mut best_overlap: i64 = -1;
     let mut best_is_hdr = false;
     let mut best_adapter_luid = LUID::default();
+    let mut best_device_name: Option<[u16; 32]> = None;
 
     let mut adapter_idx = 0u32;
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(adapter_idx) } {
@@ -158,14 +159,18 @@ pub fn detect_display_color_info(
                         best_overlap = area;
                         best_is_hdr = is_hdr;
                         best_adapter_luid = adapter_desc.AdapterLuid;
+                        best_device_name = Some(desc1.DeviceName);
                     }
                 }
             }
         }
     }
 
-    let os_sdr_white_nits =
-        query_os_sdr_white_level_nits(best_adapter_luid).unwrap_or(DEFAULT_SDR_WHITE_NITS);
+    let os_sdr_white_nits = query_os_sdr_white_level_nits_for_device(
+        best_adapter_luid,
+        best_device_name.as_ref().map(|n| n.as_slice()),
+    )
+    .unwrap_or(DEFAULT_SDR_WHITE_NITS);
 
     if !force_sdr && best_is_hdr {
         let paper_white = resolve_paper_white_nits(white_mode, os_sdr_white_nits);
@@ -189,8 +194,32 @@ fn rect_overlap_area(a: RECT, b: RECT) -> i64 {
     }
 }
 
+fn utf16_z_eq(a: &[u16], b: &[u16]) -> bool {
+    fn trim(s: &[u16]) -> &[u16] {
+        let len = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+        &s[..len]
+    }
+    let lower = |c: u16| {
+        if (b'A' as u16..=b'Z' as u16).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    };
+    let a = trim(a);
+    let b = trim(b);
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(&x, &y)| lower(x) == lower(y))
+}
+
 /// Query Windows DisplayConfig SDR white level in nits (`SDRWhiteLevel / 1000.0 * 80.0`).
 pub fn query_os_sdr_white_level_nits(preferred_adapter: LUID) -> Option<f32> {
+    query_os_sdr_white_level_nits_for_device(preferred_adapter, None)
+}
+
+fn query_os_sdr_white_level_nits_for_device(
+    preferred_adapter: LUID,
+    preferred_device_name: Option<&[u16]>,
+) -> Option<f32> {
     let mut path_count = 0u32;
     let mut mode_count = 0u32;
     let status = unsafe {
@@ -216,6 +245,7 @@ pub fn query_os_sdr_white_level_nits(preferred_adapter: LUID) -> Option<f32> {
         return None;
     }
 
+    let mut adapter_fallback: Option<f32> = None;
     let mut fallback: Option<f32> = None;
     for path in &paths[..path_count as usize] {
         let mut sdr_info = DISPLAYCONFIG_SDR_WHITE_LEVEL {
@@ -231,17 +261,37 @@ pub fn query_os_sdr_white_level_nits(preferred_adapter: LUID) -> Option<f32> {
         if rc == 0 && sdr_info.SDRWhiteLevel > 0 {
             // Windows encodes SDRWhiteLevel in 1/1000ths of 80 nits (e.g. 3000 => 240 nits).
             let nits = (sdr_info.SDRWhiteLevel as f32 / 1000.0) * SCRGB_REFERENCE_WHITE_NITS;
-            if path.targetInfo.adapterId.LowPart == preferred_adapter.LowPart
-                && path.targetInfo.adapterId.HighPart == preferred_adapter.HighPart
-            {
-                return Some(nits);
+            let same_adapter = path.targetInfo.adapterId.LowPart == preferred_adapter.LowPart
+                && path.targetInfo.adapterId.HighPart == preferred_adapter.HighPart;
+            if same_adapter {
+                if let Some(target_name) = preferred_device_name {
+                    let mut source_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                            size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                            adapterId: path.sourceInfo.adapterId,
+                            id: path.sourceInfo.id,
+                        },
+                        viewGdiDeviceName: [0u16; 32],
+                    };
+                    if unsafe { DisplayConfigGetDeviceInfo(&mut source_name.header) } == 0
+                        && utf16_z_eq(&source_name.viewGdiDeviceName, target_name)
+                    {
+                        return Some(nits);
+                    }
+                    if adapter_fallback.is_none() {
+                        adapter_fallback = Some(nits);
+                    }
+                } else {
+                    return Some(nits);
+                }
             }
             if fallback.is_none() {
                 fallback = Some(nits);
             }
         }
     }
-    fallback
+    adapter_fallback.or(fallback)
 }
 
 #[cfg(test)]

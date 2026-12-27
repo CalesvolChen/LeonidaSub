@@ -2,6 +2,9 @@
 
 use crate::hdr::DisplayColorInfo;
 use anyhow::{Context, Result};
+use leonida_core::i18n::Locale;
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::path::Path;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
@@ -110,6 +113,9 @@ pub struct TextEngine {
     native_family: String,
     ui_family: String,
     english_family: String,
+    explicit_native_family: bool,
+    explicit_ui_family: bool,
+    locale_families: Mutex<HashMap<Locale, String>>,
 }
 
 impl TextEngine {
@@ -133,11 +139,13 @@ impl TextEngine {
             }
         }
 
+        let explicit_native_family = native_font_family.is_some() || custom_family_name.is_some();
         let native_family = native_font_family
             .map(|s| s.to_string())
             .or(custom_family_name)
             .unwrap_or_else(|| pick_installed_font(&dwrite, NATIVE_FONT_FALLBACKS));
 
+        let explicit_ui_family = ui_font_family.is_some();
         let ui_family = ui_font_family
             .map(|s| s.to_string())
             .unwrap_or_else(|| pick_installed_font(&dwrite, UI_FONT_FALLBACKS));
@@ -154,6 +162,9 @@ impl TextEngine {
             native_family,
             ui_family,
             english_family,
+            explicit_native_family,
+            explicit_ui_family,
+            locale_families: Mutex::new(HashMap::new()),
         })
     }
 
@@ -251,8 +262,28 @@ impl TextEngine {
         Ok(format)
     }
 
-    pub fn family_for_locale(&self, locale: leonida_core::i18n::Locale) -> String {
-        pick_installed_font(&self.dwrite, locale_font_candidates(locale))
+    pub fn family_for_locale(&self, locale: Locale) -> String {
+        let mut cache = self.locale_families.lock();
+        cache
+            .entry(locale)
+            .or_insert_with(|| pick_installed_font(&self.dwrite, locale_font_candidates(locale)))
+            .clone()
+    }
+
+    pub fn native_family_for_locale(&self, locale: Locale) -> String {
+        if self.explicit_native_family {
+            self.native_family.clone()
+        } else {
+            self.family_for_locale(locale)
+        }
+    }
+
+    pub fn ui_family_for_locale(&self, locale: Locale) -> String {
+        if self.explicit_ui_family {
+            self.ui_family.clone()
+        } else {
+            self.family_for_locale(locale)
+        }
     }
 
     pub fn create_layout(
@@ -446,12 +477,28 @@ impl TextEngine {
     }
 }
 
-/// Returns true if the text contains CJK ideographs.
+/// Returns true if the text contains CJK ideographs, Japanese kana, or Korean hangul.
 pub fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             c as u32,
-            0x3400..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF
+            0x1100..=0x11FF
+                | 0x3040..=0x30FF
+                | 0x3130..=0x318F
+                | 0x3400..=0x9FFF
+                | 0xAC00..=0xD7AF
+                | 0xF900..=0xFAFF
+                | 0x20000..=0x323AF
+        )
+    })
+}
+
+/// Returns true if the text contains scripts with tall stacked combining marks (e.g. Thai).
+pub fn has_tall_script(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x0900..=0x0EFF | 0x1780..=0x17FF
         )
     })
 }
@@ -544,4 +591,27 @@ pub(crate) fn with_scale(
     let result = draw();
     unsafe { ctx.SetTransform(&old) };
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_cjk_detects_hanzi_kana_and_hangul() {
+        assert!(has_cjk("你好"));
+        assert!(has_cjk("こんにちは"));
+        assert!(has_cjk("カタカナ"));
+        assert!(has_cjk("안녕하세요"));
+        assert!(has_cjk("ㄱㄴㄷ"));
+        assert!(!has_cjk("Vice City 1986"));
+        assert!(!has_cjk("สวัสดีครับ"));
+    }
+
+    #[test]
+    fn has_tall_script_detects_thai() {
+        assert!(has_tall_script("ตำรวจกำลังมา"));
+        assert!(!has_tall_script("Police incoming"));
+        assert!(!has_tall_script("警方正在赶来"));
+    }
 }

@@ -18,8 +18,18 @@ pub(crate) fn regions(
 ) -> [Option<Bounds>; 3] {
     let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
     let opacity = cfg.render.opacity;
-    let radio = crate::radio::caption_visible(&snap.radio_caption, &cfg.radio, opacity)
-        .then(|| RadioViewport::new(w, h, ui_scale, &cfg.radio));
+    let dialogue_lines = snap.effective_dialogue_lines();
+    let radio =
+        crate::radio::caption_visible(&snap.radio_caption, &cfg.radio, opacity).then(|| {
+            RadioViewport::new_for_dialogue(
+                w,
+                h,
+                ui_scale,
+                &cfg.radio,
+                snap.native_subtitle_size,
+                dialogue_lines,
+            )
+        });
     let lyrics = panel_visible(&snap.lyrics, &cfg.music, opacity).then(|| {
         let window = LyricsWindow::new(&snap.lyrics, cfg.music.max_visible_lines);
         LyricsViewport::new(
@@ -34,6 +44,19 @@ pub(crate) fn regions(
     });
     let dispatch = dispatch_visible.then(|| Bounds::dispatch(w, h, ui_scale, cfg));
     [radio, lyrics, dispatch]
+}
+
+pub(crate) fn overhead_reserved(
+    snap: &HudSnapshot,
+    cfg: &LeonidaConfig,
+    w: f32,
+    h: f32,
+) -> [Option<Bounds>; 4] {
+    let view = crate::police::PoliceView::from_hud(snap, cfg);
+    let [radio, lyrics, dispatch] = regions(snap, cfg, w, h, view.layers().2);
+    let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
+    let board = crate::police::board_bounds(&view, w, h, ui_scale);
+    [radio, lyrics, dispatch, board]
 }
 
 pub(crate) fn scale(width: f32, height: f32) -> f32 {

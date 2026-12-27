@@ -39,7 +39,7 @@ unsafe extern "system" fn on_fiber_deleted(data: *const c_void) {
     let mut session = Box::from_raw(data.cast_mut().cast::<Session>());
     if SHUTDOWN_FLAG.load(Ordering::Acquire) {
         session.updater.signal_stop_nonblocking();
-        if let Some(ref watch) = session.pause_watch {
+        if let Some(ref mut watch) = session.pause_watch {
             watch.cancel_for_dll_unload();
         }
         if let Some(mut overlay) = session.overlay.take() {
@@ -118,13 +118,21 @@ impl PauseWatch {
         }
     }
 
-    pub(super) fn cancel_for_dll_unload(&self) {
-        unsafe {
-            SetThreadpoolTimer(self.timer, None, 0, 0);
+    pub(super) fn cancel_for_dll_unload(&mut self) {
+        let timer = self.timer;
+        if timer.0 != 0 {
+            self.timer = PTP_TIMER::default();
+            unsafe {
+                SetThreadpoolTimer(timer, None, 0, 0);
+                CloseThreadpoolTimer(timer);
+            }
         }
     }
 
     pub(super) fn pulse(&self) {
+        if self.timer.0 == 0 {
+            return;
+        }
         let mut last = LAST_PULSE.lock();
         if last.is_some_and(|t| t.elapsed() < REFRESH) {
             return;
@@ -144,10 +152,16 @@ impl PauseWatch {
 impl Drop for PauseWatch {
     fn drop(&mut self) {
         // DeleteFiber runs outside the loader lock, before ViceHook releases its reference.
+        let timer = self.timer;
+        if timer.0 != 0 {
+            self.timer = PTP_TIMER::default();
+            unsafe {
+                SetThreadpoolTimer(timer, None, 0, 0);
+                WaitForThreadpoolTimerCallbacks(timer, true);
+                CloseThreadpoolTimer(timer);
+            }
+        }
         unsafe {
-            SetThreadpoolTimer(self.timer, None, 0, 0);
-            WaitForThreadpoolTimerCallbacks(self.timer, true);
-            CloseThreadpoolTimer(self.timer);
             let _ = FreeLibrary(self.module);
         }
     }

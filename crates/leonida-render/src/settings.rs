@@ -1,6 +1,7 @@
 use crate::text::{solid_brush, TextAlign, TextEngine};
 use crate::DisplayColorInfo;
 use anyhow::Result;
+use leonida_core::i18n::Locale;
 use leonida_core::panel::PanelView;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -37,6 +38,8 @@ struct Canvas<'a> {
     ctx: &'a ID2D1DeviceContext,
     text: &'a TextEngine,
     display: &'a DisplayColorInfo,
+    family: String,
+    locale_bcp47: &'static str,
     scale: f32,
     x: f32,
     y: f32,
@@ -71,8 +74,8 @@ impl Canvas<'_> {
         color: u32,
     ) -> Result<()> {
         let s = self.scale;
-        let fmt = self.text.create_format(
-            self.text.ui_family(),
+        let fmt = self.text.create_format_for_locale(
+            &self.family,
             size * s,
             if color == MUTED {
                 TextEngine::weight_normal()
@@ -83,6 +86,7 @@ impl Canvas<'_> {
             TextAlign::Left,
             false,
             false,
+            self.locale_bcp47,
         )?;
         let layout = self
             .text
@@ -227,6 +231,7 @@ pub(crate) fn draw(
     view: &PanelView,
     w: f32,
     h: f32,
+    locale: Locale,
 ) -> Result<()> {
     if w < 16.0 || h < 16.0 || view.tabs.is_empty() {
         return Ok(());
@@ -241,6 +246,8 @@ pub(crate) fn draw(
         ctx,
         text,
         display,
+        family: text.ui_family_for_locale(locale),
+        locale_bcp47: locale.bcp47(),
         scale,
         x: ((w - WIDTH * scale) * 0.5).round(),
         y: ((h - height * scale) * 0.5).round(),

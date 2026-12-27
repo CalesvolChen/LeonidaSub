@@ -275,34 +275,48 @@ impl LyricsAnimator {
     }
 }
 
+const FLUSH_VEIL_STOPS: [(f32, f32); 4] = [(0.0, 0.0), (0.35, 0.05), (0.65, 0.13), (1.0, 0.24)];
+
+const FEATHERED_VEIL_STOPS: [(f32, f32); 5] = [
+    (0.0, 0.0),
+    (0.35, 0.05),
+    (0.65, 0.13),
+    (0.86, 0.24),
+    (1.0, 0.0),
+];
+
+#[inline]
+pub(crate) fn contrast_veil_should_feather_right(veil_right: f32, screen_w: f32) -> bool {
+    veil_right < screen_w - 1.0
+}
+
+#[inline]
+fn contrast_veil_stop_spec(feather_right: bool) -> &'static [(f32, f32)] {
+    if feather_right {
+        &FEATHERED_VEIL_STOPS
+    } else {
+        &FLUSH_VEIL_STOPS
+    }
+}
+
 /// Draw the soft right-anchored contrast veil (no hard rectangular border).
 pub fn draw_contrast_veil(
     ctx: &ID2D1DeviceContext,
     display: &DisplayColorInfo,
     rect: D2D_RECT_F,
     alpha: f32,
+    feather_right: bool,
 ) -> Result<()> {
     if alpha <= 0.0 {
         return Ok(());
     }
-    let stops = [
-        D2D1_GRADIENT_STOP {
-            position: 0.0,
-            color: display.color(0.0, 0.0, 0.0, 0.0),
-        },
-        D2D1_GRADIENT_STOP {
-            position: 0.35,
-            color: display.color(0.0, 0.0, 0.0, 0.05 * alpha),
-        },
-        D2D1_GRADIENT_STOP {
-            position: 0.65,
-            color: display.color(0.0, 0.0, 0.0, 0.13 * alpha),
-        },
-        D2D1_GRADIENT_STOP {
-            position: 1.0,
-            color: display.color(0.0, 0.0, 0.0, 0.24 * alpha),
-        },
-    ];
+    let stops: Vec<D2D1_GRADIENT_STOP> = contrast_veil_stop_spec(feather_right)
+        .iter()
+        .map(|&(position, weight)| D2D1_GRADIENT_STOP {
+            position,
+            color: display.color(0.0, 0.0, 0.0, weight * alpha),
+        })
+        .collect();
     let rt: ID2D1RenderTarget = ctx.cast()?;
     let collection =
         unsafe { rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }?;
@@ -635,5 +649,19 @@ mod tests {
             assert!(gap >= inactive_gap - 1e-3);
         }
         assert!((placed[2].target_opacity - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn contrast_veil_feathers_right_edge_only_when_detached_from_screen_border() {
+        assert!(!contrast_veil_should_feather_right(1920.0, 1920.0));
+        assert!(!contrast_veil_should_feather_right(1919.5, 1920.0));
+        assert!(contrast_veil_should_feather_right(1880.0, 1920.0));
+
+        let flush = contrast_veil_stop_spec(false);
+        assert_eq!(flush.last().copied(), Some((1.0, 0.24)));
+
+        let feathered = contrast_veil_stop_spec(true);
+        assert_eq!(feathered[feathered.len() - 2], (0.86, 0.24));
+        assert_eq!(feathered.last().copied(), Some((1.0, 0.0)));
     }
 }

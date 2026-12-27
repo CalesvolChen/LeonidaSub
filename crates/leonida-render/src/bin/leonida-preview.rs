@@ -258,6 +258,8 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
         revision,
         visible: true,
         native_subtitle_size: native_size,
+        native_dialogue_active: false,
+        native_dialogue_lines: 0,
         lyrics,
         radio_caption,
         overhead_captions,
