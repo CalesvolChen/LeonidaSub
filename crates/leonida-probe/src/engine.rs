@@ -1142,7 +1142,11 @@ fn estimate_sso_subtitle_lines(
     heap_buf: &mut [u8],
 ) -> usize {
     if (sso[0x0F] as i8) < 0 {
-        let len = sso[..15].iter().position(|&b| b == 0).unwrap_or(15);
+        let inline_len = ((sso[0x0F] & 0x7F) as usize).min(14);
+        let len = sso[..inline_len]
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(inline_len);
         return estimate_text_lines(&sso[..len]);
     }
     let ptr = usize::from_le_bytes(sso[0..8].try_into().unwrap());
@@ -1585,6 +1589,48 @@ mod tests {
         mgr[0x0C..0x10].copy_from_slice(&99u32.to_le_bytes());
         assert_eq!(engine.read_native_dialogue_state(&host), (false, 0));
         std::hint::black_box(&mut ids);
+    }
+
+    #[test]
+    fn inline_sso_ignores_trailing_dirty_bytes_beyond_length_field() {
+        use crate::host::mock::LocalTestHost;
+
+        let host = LocalTestHost::default();
+        let mut heap_buf = [0u8; 64];
+
+        // sso[0x0F] = 0x80 | 5 => inline length is 5; trailing bytes hold dirty ~n~ markers.
+        let mut sso = [0u8; 16];
+        sso[0..5].copy_from_slice(b"Hello");
+        sso[5..15].copy_from_slice(b"X~n~Y~n~ZZ");
+        sso[0x0F] = 0x80 | 5;
+        assert_eq!(estimate_sso_subtitle_lines(&host, &sso, &mut heap_buf), 1);
+
+        // Inline length 9 containing two ~n~ breaks, followed by dirty ~n~ breaks beyond index 9.
+        let mut sso_multi = [0u8; 16];
+        sso_multi[0..9].copy_from_slice(b"A~n~B~n~C");
+        sso_multi[9..15].copy_from_slice(b"~n~D~n");
+        sso_multi[0x0F] = 0x80 | 9;
+        assert_eq!(
+            estimate_sso_subtitle_lines(&host, &sso_multi, &mut heap_buf),
+            3
+        );
+
+        // Early NUL inside the declared inline length truncates before any later ~n~.
+        let mut sso_nul = [0u8; 16];
+        sso_nul[0..9].copy_from_slice(b"Hi\0~n~B~n");
+        sso_nul[0x0F] = 0x80 | 9;
+        assert_eq!(
+            estimate_sso_subtitle_lines(&host, &sso_nul, &mut heap_buf),
+            1
+        );
+
+        // Oversized inline length bits are clamped safely to 14 bytes.
+        let mut sso_clamped = [b'a'; 16];
+        sso_clamped[0x0F] = 0xFF;
+        assert_eq!(
+            estimate_sso_subtitle_lines(&host, &sso_clamped, &mut heap_buf),
+            1
+        );
     }
 
     #[test]

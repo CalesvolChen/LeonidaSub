@@ -27,6 +27,13 @@ const MAX_HEAD_BONE_CACHE_ENTRIES: usize = 64;
 const LOS_CACHE_TTL: Duration = Duration::from_millis(600);
 const MAX_LOS_CHECKS_PER_TICK: usize = 4;
 const LOS_DISTANCE_MARGIN_M: f32 = 3.0;
+const MAX_SKEL_DATAS: usize = 16;
+const MAX_SKEL_TABLE_CAP: usize = 4096;
+const INLINE_SKEL_TABLE_CAP: usize = 512;
+const MAX_SKEL_BONES: u16 = 4096;
+const MAX_RESOLVED_BONE_IDX: u32 = 1024;
+const EMPTY_BONE_ID_SENTINEL: u32 = 0xFFFF_FFFF;
+const HEAD_BONE_TAG_16BIT: u32 = 0x796E;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
@@ -105,11 +112,17 @@ impl LookupCache {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum HeadBoneCacheKey {
+    ModelInfo(usize),
+    SkelChain(u64),
+}
+
 #[derive(Default)]
 pub(super) struct NpcState {
     speakers: FxHashMap<usize, Speaker>,
     los_cache: FxHashMap<usize, LosEntry>,
-    head_bone_by_model: FxHashMap<usize, i32>,
+    head_bone_by_model: FxHashMap<HeadBoneCacheKey, i32>,
     lookup_cache: LookupCache,
     last_player_pos: Option<ScrVector3>,
     last_speech_q_count: u32,
@@ -120,6 +133,7 @@ impl NpcState {
     pub(super) fn clear(&mut self) {
         self.speakers.clear();
         self.los_cache.clear();
+        self.head_bone_by_model.clear();
         self.last_player_pos = None;
     }
 
@@ -551,25 +565,225 @@ fn fold_entity_id(cped: usize) -> u32 {
     }
 }
 
+fn probe_bone_table_slice(table: &[u8], cap: usize, bone_id: u32) -> Option<u32> {
+    let mask = cap - 1;
+    let start = (bone_id as usize) & mask;
+    for step in 0..cap {
+        let off = ((start + step) & mask) * 8;
+        let key = u32::from_le_bytes(table[off..off + 4].try_into().ok()?);
+        if key == EMPTY_BONE_ID_SENTINEL {
+            return None;
+        }
+        if key == bone_id {
+            return Some(u32::from_le_bytes(table[off + 4..off + 8].try_into().ok()?));
+        }
+    }
+    None
+}
+
+fn probe_bone_table_remote(
+    host: &dyn RuntimeHost,
+    entries_ptr: usize,
+    cap: usize,
+    bone_id: u32,
+) -> Option<u32> {
+    let mask = cap - 1;
+    let start = (bone_id as usize) & mask;
+    for step in 0..cap {
+        let addr = entries_ptr.checked_add(((start + step) & mask) * 8)?;
+        let [key, idx] = read_copy::<[u32; 2]>(host, addr)?;
+        if key == EMPTY_BONE_ID_SENTINEL {
+            return None;
+        }
+        if key == bone_id {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn lookup_skel_data_candidates(
+    host: &dyn RuntimeHost,
+    skel_data: usize,
+    base_idx: u32,
+    candidates: &[u32],
+    inline_buf: &mut [u8; INLINE_SKEL_TABLE_CAP * 8],
+) -> Option<(u16, Option<(usize, u32)>)> {
+    if !is_valid_user_ptr(skel_data) {
+        return None;
+    }
+    let num_bones = read_copy::<u16>(host, skel_data.checked_add(0x6C)?)?;
+    if num_bones > MAX_SKEL_BONES {
+        return None;
+    }
+    let table_cap = read_copy::<u32>(host, skel_data.checked_add(0x18)?)?;
+    let table_count = read_copy::<u32>(host, skel_data.checked_add(0x1C)?)?;
+
+    let to_global = |local_idx: u32| -> Option<u32> {
+        (local_idx < u32::from(num_bones))
+            .then(|| base_idx.checked_add(local_idx))
+            .flatten()
+            .filter(|&idx| idx < MAX_RESOLVED_BONE_IDX)
+    };
+
+    if table_count > 0 {
+        let cap = table_cap as usize;
+        if !table_cap.is_power_of_two() || cap > MAX_SKEL_TABLE_CAP || table_count > table_cap {
+            return None;
+        }
+        let entries_ptr = read_ptr(host, skel_data.checked_add(0x20)?)?;
+        if !is_valid_user_ptr(entries_ptr) {
+            return None;
+        }
+        let hit = if cap <= INLINE_SKEL_TABLE_CAP {
+            let bytes = cap * 8;
+            if !read_bytes(host, entries_ptr, &mut inline_buf[..bytes]) {
+                return None;
+            }
+            candidates.iter().enumerate().find_map(|(prio, &bone_id)| {
+                let local_idx = probe_bone_table_slice(&inline_buf[..bytes], cap, bone_id)?;
+                Some((prio, to_global(local_idx)?))
+            })
+        } else {
+            candidates.iter().enumerate().find_map(|(prio, &bone_id)| {
+                let local_idx = probe_bone_table_remote(host, entries_ptr, cap, bone_id)?;
+                Some((prio, to_global(local_idx)?))
+            })
+        };
+        return Some((num_bones, hit));
+    }
+
+    if num_bones == 1 {
+        let bones_ptr = read_ptr(host, skel_data.checked_add(0x28)?)?;
+        let hit = if is_valid_user_ptr(bones_ptr) {
+            read_copy::<u32>(host, bones_ptr.checked_add(0x1C)?).and_then(|single_id| {
+                let prio = candidates.iter().position(|&id| id == single_id)?;
+                Some((prio, to_global(0)?))
+            })
+        } else {
+            None
+        };
+        return Some((num_bones, hit));
+    }
+
+    let hit = candidates
+        .iter()
+        .enumerate()
+        .find_map(|(prio, &bone_id)| Some((prio, to_global(bone_id)?)));
+    Some((num_bones, hit))
+}
+
+fn lookup_skeleton_bone_candidates(
+    host: &dyn RuntimeHost,
+    skel: usize,
+    candidates: &[u32],
+) -> Option<u32> {
+    if !is_valid_user_ptr(skel) || candidates.is_empty() {
+        return None;
+    }
+    let num_datas = read_copy::<i32>(host, skel.checked_add(0x14)?)?;
+    if !(1..=MAX_SKEL_DATAS as i32).contains(&num_datas) {
+        return None;
+    }
+
+    let mut base_idx = 0u32;
+    let mut best: Option<(usize, u32)> = None;
+    let mut inline_buf = [0u8; INLINE_SKEL_TABLE_CAP * 8];
+
+    for i in 0..num_datas as usize {
+        let skel_data = read_ptr(host, skel.checked_add(0x18 + i * 8)?)?;
+        let limit = best.map_or(candidates.len(), |(prio, _)| prio);
+        let (num_bones, hit) = lookup_skel_data_candidates(
+            host,
+            skel_data,
+            base_idx,
+            &candidates[..limit],
+            &mut inline_buf,
+        )?;
+        if let Some(found) = hit {
+            best = Some(found);
+            if found.0 == 0 {
+                return Some(found.1);
+            }
+        }
+        base_idx = base_idx.checked_add(u32::from(num_bones))?;
+    }
+
+    best.map(|(_, idx)| idx)
+}
+
+fn resolve_skeleton_head_bone_index(host: &dyn RuntimeHost, skel: usize) -> Option<u32> {
+    let candidates = [
+        joaat("SKEL_Head"),
+        partial_joaat("SKEL_Head"),
+        HEAD_BONE_TAG_16BIT,
+        joaat("IK_Head"),
+    ];
+    lookup_skeleton_bone_candidates(host, skel, &candidates)
+}
+
+fn skel_chain_cache_key(host: &dyn RuntimeHost, skel: usize) -> Option<HeadBoneCacheKey> {
+    if !is_valid_user_ptr(skel) {
+        return None;
+    }
+    let num_datas = read_copy::<i32>(host, skel.checked_add(0x14)?)?;
+    if !(1..=MAX_SKEL_DATAS as i32).contains(&num_datas) {
+        return None;
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(&(num_datas as u32).to_le_bytes());
+    for i in 0..num_datas as usize {
+        let skel_data = read_ptr(host, skel.checked_add(0x18 + i * 8)?)?;
+        if !is_valid_user_ptr(skel_data) {
+            return None;
+        }
+        mix(&(skel_data as u64).to_le_bytes());
+    }
+    Some(HeadBoneCacheKey::SkelChain(hash))
+}
+
 impl LiveProbeEngine {
-    fn resolve_head_bone_for_ped(
+    fn cache_head_bone(&mut self, key: Option<HeadBoneCacheKey>, idx: i32) {
+        let Some(key) = key else {
+            return;
+        };
+        if self.npc.head_bone_by_model.len() >= MAX_HEAD_BONE_CACHE_ENTRIES {
+            self.npc.head_bone_by_model.clear();
+        }
+        self.npc.head_bone_by_model.insert(key, idx);
+    }
+
+    fn resolve_ped_head_bone_index(
         &mut self,
         host: &dyn RuntimeHost,
         cped: usize,
+        skel: Option<usize>,
         ped: Option<Ped>,
     ) -> i32 {
         let fallback = self
             .head_bone_idx
             .unwrap_or(VERIFIED_SKEL_HEAD_BONE_IDX as i32);
-        let model_key = cped
+        let cache_key = cped
             .checked_add(0x20)
             .and_then(|addr| read_ptr(host, addr))
-            .filter(|&p| is_valid_user_ptr(p));
-        let Some(key) = model_key else {
-            return fallback;
-        };
-        if let Some(&cached) = self.npc.head_bone_by_model.get(&key) {
-            return cached;
+            .filter(|&p| is_valid_user_ptr(p))
+            .map(HeadBoneCacheKey::ModelInfo)
+            .or_else(|| skel.and_then(|s| skel_chain_cache_key(host, s)));
+        if let Some(key) = cache_key {
+            if let Some(&cached) = self.npc.head_bone_by_model.get(&key) {
+                return cached;
+            }
+        }
+        if let Some(idx) = skel.and_then(|s| resolve_skeleton_head_bone_index(host, s)) {
+            let idx = idx as i32;
+            self.cache_head_bone(cache_key, idx);
+            return idx;
         }
         let Some(ped) = ped else {
             return fallback;
@@ -581,14 +795,22 @@ impl LiveProbeEngine {
         ] {
             let idx = natives::get_entity_bone_index_by_name(host, ped, hash);
             if idx >= 0 {
-                if self.npc.head_bone_by_model.len() >= MAX_HEAD_BONE_CACHE_ENTRIES {
-                    self.npc.head_bone_by_model.clear();
-                }
-                self.npc.head_bone_by_model.insert(key, idx);
+                self.cache_head_bone(cache_key, idx);
                 return idx;
             }
         }
         fallback
+    }
+
+    #[cfg(test)]
+    fn resolve_head_bone_for_ped(
+        &mut self,
+        host: &dyn RuntimeHost,
+        cped: usize,
+        ped: Option<Ped>,
+    ) -> i32 {
+        let skel = unsafe { self.get_cped_skeleton(host, cped) };
+        self.resolve_ped_head_bone_index(host, cped, skel, ped)
     }
 
     pub(super) fn head_position(
@@ -602,8 +824,11 @@ impl LiveProbeEngine {
                 return None;
             }
         }
-        let bone = self.resolve_head_bone_for_ped(host, cped, ped);
-        if let Some([x, y, z]) = unsafe { self.get_cped_bone_world_pos(host, cped, bone as u32) } {
+        let skel = unsafe { self.get_cped_skeleton(host, cped) };
+        let bone = self.resolve_ped_head_bone_index(host, cped, skel, ped);
+        if let Some([x, y, z]) =
+            skel.and_then(|s| unsafe { self.get_skel_bone_world_pos(host, s, bone as u32) })
+        {
             return Some(ScrVector3::new(x, y, z));
         }
         let ped = ped?;
@@ -894,39 +1119,37 @@ impl LiveProbeEngine {
         }
     }
 
-    /// Directly query a `CPed*`'s bone world position via verified vtable[+0xA8] + `GetBoneWorldPos (0x4FB4F10)`.
-    unsafe fn get_cped_bone_world_pos(
-        &self,
-        host: &dyn RuntimeHost,
-        cped: usize,
-        bone_idx: u32,
-    ) -> Option<[f32; 3]> {
-        let fn_bone_addr = self.anchors.fn_get_bone_world_pos?;
+    unsafe fn get_cped_skeleton(&self, host: &dyn RuntimeHost, cped: usize) -> Option<usize> {
         if !is_valid_user_ptr(cped) || !is_readable(host, cped, 0x10) {
             return None;
         }
+        let image_end = self
+            .anchors
+            .game_base
+            .saturating_add(self.anchors.image_size);
         let vtable = read_ptr(host, cped)?;
+        let slot = vtable.checked_add(0xA8)?;
         if vtable < self.anchors.game_base
-            || vtable
-                >= self
-                    .anchors
-                    .game_base
-                    .saturating_add(self.anchors.image_size)
-            || !is_readable(host, vtable + 0xA8, 8)
+            || !slot.checked_add(8).is_some_and(|e| e <= image_end)
+            || !is_readable(host, slot, 8)
         {
             return None;
         }
-        let get_skel_addr = read_ptr(host, vtable + 0xA8)?;
-        if get_skel_addr < self.anchors.game_base
-            || get_skel_addr
-                >= self
-                    .anchors
-                    .game_base
-                    .saturating_add(self.anchors.image_size)
-        {
+        let get_skel_addr = read_ptr(host, slot)?;
+        if get_skel_addr < self.anchors.game_base || get_skel_addr >= image_end {
             return None;
         }
         let skel = host.call_win64(get_skel_addr, &[cped as u64])? as usize;
+        is_valid_user_ptr(skel).then_some(skel)
+    }
+
+    unsafe fn get_skel_bone_world_pos(
+        &self,
+        host: &dyn RuntimeHost,
+        skel: usize,
+        bone_idx: u32,
+    ) -> Option<[f32; 3]> {
+        let fn_bone_addr = self.anchors.fn_get_bone_world_pos?;
         if !is_valid_user_ptr(skel) || !is_readable(host, skel + 0x1D4, 4) {
             return None;
         }

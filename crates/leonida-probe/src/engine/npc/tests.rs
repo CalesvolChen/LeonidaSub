@@ -600,3 +600,471 @@ fn per_model_head_bone_cache_distinguishes_skeletons() {
         218
     );
 }
+
+fn make_skel_data_with_table(num_bones: u16, entries: &[[u32; 2]], count: u32) -> Vec<u8> {
+    let mut data = vec![0u8; 0x80];
+    put(&mut data, 0x18, (entries.len() as u32).to_le_bytes());
+    put(&mut data, 0x1C, count.to_le_bytes());
+    put(&mut data, 0x20, (entries.as_ptr() as usize).to_le_bytes());
+    put(&mut data, 0x6C, num_bones.to_le_bytes());
+    data
+}
+
+fn make_skeleton(skel_datas: &[usize], total_bones: u32) -> Vec<u8> {
+    let mut skel = vec![0u8; 0x1E0];
+    put(&mut skel, 0x14, (skel_datas.len() as i32).to_le_bytes());
+    for (i, &ptr) in skel_datas.iter().enumerate() {
+        put(&mut skel, 0x18 + i * 8, ptr.to_le_bytes());
+    }
+    put(&mut skel, 0x1D4, total_bones.to_le_bytes());
+    skel
+}
+
+#[test]
+fn skeleton_hash_table_linear_probe_handles_collision_wraparound_and_large_tables() {
+    let host = LocalTestHost::default();
+    let head_hash = joaat("SKEL_Head");
+    let cap = 8usize;
+    let start = (head_hash as usize) & (cap - 1);
+    let mut table = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 8];
+    // Fill slots from `start` through the end of the table and wrap around past slot 0.
+    let mut slot = start;
+    let mut count = 0u32;
+    loop {
+        table[slot] = [0x1000_0000 + count, count];
+        count += 1;
+        slot = (slot + 1) & (cap - 1);
+        if slot == 2 {
+            break;
+        }
+    }
+    table[slot] = [head_hash, 53];
+    count += 1;
+
+    let skel_data = make_skel_data_with_table(80, &table, count);
+    let skel = make_skeleton(&[skel_data.as_ptr() as usize], 80);
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel.as_ptr() as usize),
+        Some(53)
+    );
+
+    // Table larger than INLINE_SKEL_TABLE_CAP (1024 > 512) probes remotely without copying all entries.
+    let mut large_table = vec![[EMPTY_BONE_ID_SENTINEL, 0u32]; 1024];
+    let large_start = (head_hash as usize) & 1023;
+    large_table[large_start] = [0x2000_0001, 1];
+    large_table[(large_start + 1) & 1023] = [head_hash, 127];
+    let large_data = make_skel_data_with_table(200, &large_table, 2);
+    let large_skel = make_skeleton(&[large_data.as_ptr() as usize], 200);
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, large_skel.as_ptr() as usize),
+        Some(127)
+    );
+    std::hint::black_box((&table, &large_table));
+}
+
+#[test]
+fn multi_segment_skeleton_accumulates_base_bone_index_and_respects_candidate_priority() {
+    let host = LocalTestHost::default();
+    let mut seg0_table = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 8];
+    let ik_head = joaat("IK_Head");
+    seg0_table[(ik_head as usize) & 7] = [ik_head, 12];
+    let seg0 = make_skel_data_with_table(64, &seg0_table, 1);
+
+    let mut seg1_table = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 8];
+    let skel_head = joaat("SKEL_Head");
+    seg1_table[(skel_head as usize) & 7] = [skel_head, 19];
+    let seg1 = make_skel_data_with_table(40, &seg1_table, 1);
+
+    // Segment 1 has higher-priority SKEL_Head, accumulated with segment 0's 64 bones -> 83.
+    let skel = make_skeleton(&[seg0.as_ptr() as usize, seg1.as_ptr() as usize], 104);
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel.as_ptr() as usize),
+        Some(64 + 19)
+    );
+
+    // Without SKEL_Head in segment 1, segment 0's IK_Head is returned.
+    seg1_table[(skel_head as usize) & 7] = [EMPTY_BONE_ID_SENTINEL, 0];
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel.as_ptr() as usize),
+        Some(12)
+    );
+    std::hint::black_box((&seg0_table, &seg1_table));
+}
+
+#[test]
+fn skeleton_resolves_16bit_head_tag_0x796e() {
+    let host = LocalTestHost::default();
+    let mut table = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 16];
+    table[(HEAD_BONE_TAG_16BIT as usize) & 15] = [HEAD_BONE_TAG_16BIT, 52];
+    let skel_data = make_skel_data_with_table(90, &table, 1);
+    let skel = make_skeleton(&[skel_data.as_ptr() as usize], 90);
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel.as_ptr() as usize),
+        Some(52)
+    );
+    std::hint::black_box(&table);
+}
+
+#[test]
+fn skeleton_table_count_zero_supports_single_bone_and_direct_index_mapping() {
+    let host = LocalTestHost::default();
+
+    // Single-bone segment (table_count == 0 && num_bones == 1): compares *(u32*)(bones_ptr + 0x1C).
+    let mut bone_data = [0u8; 0x30];
+    put(&mut bone_data, 0x1C, HEAD_BONE_TAG_16BIT.to_le_bytes());
+    let mut single_seg = vec![0u8; 0x80];
+    put(
+        &mut single_seg,
+        0x28,
+        (bone_data.as_ptr() as usize).to_le_bytes(),
+    );
+    put(&mut single_seg, 0x6C, 1u16.to_le_bytes());
+
+    let empty_seg = make_skel_data_with_table(30, &[], 0);
+    let skel = make_skeleton(
+        &[empty_seg.as_ptr() as usize, single_seg.as_ptr() as usize],
+        31,
+    );
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel.as_ptr() as usize),
+        Some(30)
+    );
+
+    // Mismatched single-bone ID returns None.
+    put(&mut bone_data, 0x1C, 0x1234u32.to_le_bytes());
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel.as_ptr() as usize),
+        None
+    );
+
+    // Direct index mapping branch (table_count == 0 && num_bones > 1): bone_id maps to base_idx + bone_id.
+    let direct_seg = make_skel_data_with_table(12, &[], 0);
+    let direct_skel = make_skeleton(
+        &[empty_seg.as_ptr() as usize, direct_seg.as_ptr() as usize],
+        42,
+    );
+    // empty_seg has 30 bones with table_count == 0, so id=7 hits empty_seg directly at 7.
+    assert_eq!(
+        lookup_skeleton_bone_candidates(&host, direct_skel.as_ptr() as usize, &[7]),
+        Some(7)
+    );
+    // With a hashed seg0 (30 bones, no match), id=7 maps directly in seg1 to 30 + 7 = 37.
+    let hashed_empty = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 4];
+    let seg0_hashed = make_skel_data_with_table(30, &hashed_empty, 1);
+    let direct_skel2 = make_skeleton(
+        &[seg0_hashed.as_ptr() as usize, direct_seg.as_ptr() as usize],
+        42,
+    );
+    assert_eq!(
+        lookup_skeleton_bone_candidates(&host, direct_skel2.as_ptr() as usize, &[7]),
+        Some(37)
+    );
+    assert_eq!(
+        lookup_skeleton_bone_candidates(&host, direct_skel2.as_ptr() as usize, &[12]),
+        None
+    );
+    std::hint::black_box((&bone_data, &hashed_empty));
+}
+
+#[test]
+fn malformed_skeleton_headers_return_none_safely() {
+    let host = LocalTestHost::default();
+    let table = [[0x1111_1111u32, 0u32]; 6];
+    let non_pow2 = make_skel_data_with_table(64, &table, 1);
+    let skel_non_pow2 = make_skeleton(&[non_pow2.as_ptr() as usize], 64);
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel_non_pow2.as_ptr() as usize),
+        None
+    );
+
+    // Full table with no empty sentinel terminates after table_cap steps without looping forever.
+    let full_table = [[0xDEAD_BEEFu32, 1u32]; 8];
+    let full_data = make_skel_data_with_table(64, &full_table, 8);
+    let skel_full = make_skeleton(&[full_data.as_ptr() as usize], 64);
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel_full.as_ptr() as usize),
+        None
+    );
+
+    // Out-of-bounds num_skel_datas (0, -1, 17).
+    let mut bad_count_skel = make_skeleton(&[full_data.as_ptr() as usize], 64);
+    for invalid in [0i32, -1, (MAX_SKEL_DATAS as i32) + 1] {
+        put(&mut bad_count_skel, 0x14, invalid.to_le_bytes());
+        assert_eq!(
+            resolve_skeleton_head_bone_index(&host, bad_count_skel.as_ptr() as usize),
+            None
+        );
+    }
+
+    // table_count > table_cap and oversized num_bones.
+    let mut bad_data = make_skel_data_with_table(64, &full_table, 9);
+    let skel_bad_count = make_skeleton(&[bad_data.as_ptr() as usize], 64);
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel_bad_count.as_ptr() as usize),
+        None
+    );
+    put(&mut bad_data, 0x1C, 1u32.to_le_bytes());
+    put(&mut bad_data, 0x6C, (MAX_SKEL_BONES + 1).to_le_bytes());
+    assert_eq!(
+        resolve_skeleton_head_bone_index(&host, skel_bad_count.as_ptr() as usize),
+        None
+    );
+    std::hint::black_box((&table, &full_table));
+}
+
+#[test]
+fn ped_none_non_player_skeleton_resolves_head_position_purely_from_memory() {
+    use std::cell::Cell;
+
+    struct SkelPosHost {
+        inner: LocalTestHost,
+        fn_get_skel: usize,
+        fn_get_bone_pos: usize,
+        skel_ptr: usize,
+        expected_bone: u32,
+        last_queried_bone: Cell<Option<u32>>,
+    }
+
+    impl RuntimeHost for SkelPosHost {
+        fn game_base(&self) -> usize {
+            self.inner.game_base()
+        }
+        fn game_version(&self) -> u32 {
+            self.inner.game_version()
+        }
+        fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+            self.inner.query_readable_region(addr)
+        }
+        unsafe fn read_bytes_raw(&self, addr: usize, dst: &mut [u8]) -> bool {
+            self.inner.read_bytes_raw(addr, dst)
+        }
+        unsafe fn invoke_native(&self, hash: u64, _args: &[u64], _results: &mut [u64]) -> usize {
+            panic!(
+                "unexpected native call 0x{hash:016X} when skeleton memory lookup should succeed"
+            );
+        }
+        unsafe fn call_win64(&self, func_va: usize, args: &[u64]) -> Option<u64> {
+            if func_va == self.fn_get_skel {
+                return Some(self.skel_ptr as u64);
+            }
+            if func_va == self.fn_get_bone_pos && args.len() == 3 {
+                let bone_idx = args[2] as u32;
+                self.last_queried_bone.set(Some(bone_idx));
+                let out = args[1] as *mut AlignedVec4;
+                if bone_idx == self.expected_bone {
+                    *out = AlignedVec4([12.5, 34.0, 5.25, 1.0]);
+                } else {
+                    *out = AlignedVec4([999.0, 999.0, 999.0, 1.0]);
+                }
+                return Some(args[1]);
+            }
+            None
+        }
+    }
+
+    let mut table = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 16];
+    let head_hash = joaat("SKEL_Head");
+    table[(head_hash as usize) & 15] = [head_hash, 47];
+    let skel_data = make_skel_data_with_table(120, &table, 1);
+    let skel = make_skeleton(&[skel_data.as_ptr() as usize], 120);
+
+    // Fake vtable living inside [game_base, game_base + image_size).
+    let mut vtable = vec![0u8; 0xC0];
+    let fn_get_skel = vtable.as_ptr() as usize + 0x10;
+    let fn_get_bone_pos = vtable.as_ptr() as usize + 0x20;
+    put(&mut vtable, 0xA8, fn_get_skel.to_le_bytes());
+
+    let model_info = [0u8; 16];
+    let mut cped = [0u8; 0xA0];
+    put(&mut cped, 0x00, (vtable.as_ptr() as usize).to_le_bytes());
+    put(
+        &mut cped,
+        0x20,
+        (model_info.as_ptr() as usize).to_le_bytes(),
+    );
+
+    let host = SkelPosHost {
+        inner: LocalTestHost::default(),
+        fn_get_skel,
+        fn_get_bone_pos,
+        skel_ptr: skel.as_ptr() as usize,
+        expected_bone: 47,
+        last_queried_bone: Cell::new(None),
+    };
+
+    let anchors = ResolvedAnchors {
+        game_base: vtable.as_ptr() as usize,
+        image_size: 0x1000,
+        fn_get_bone_world_pos: Some(fn_get_bone_pos),
+        ..Default::default()
+    };
+    let mut engine = LiveProbeEngine::new(anchors, PathBuf::new());
+    engine.head_bone_idx = Some(VERIFIED_SKEL_HEAD_BONE_IDX as i32);
+
+    let pos = engine.head_position(&host, cped.as_ptr() as usize, None);
+    assert_eq!(pos, Some(ScrVector3::new(12.5, 34.0, 5.25)));
+    assert_eq!(host.last_queried_bone.get(), Some(47));
+    assert_eq!(
+        engine
+            .npc
+            .head_bone_by_model
+            .get(&HeadBoneCacheKey::ModelInfo(model_info.as_ptr() as usize)),
+        Some(&47)
+    );
+    std::hint::black_box((&table, &vtable, &model_info));
+}
+
+#[test]
+fn skel_chain_cache_distinguishes_shared_seg0_and_rebuilds_after_clear() {
+    use std::collections::HashMap;
+
+    struct MultiSkelHost {
+        inner: LocalTestHost,
+        fn_get_skel: usize,
+        skel_by_cped: HashMap<usize, usize>,
+    }
+
+    impl RuntimeHost for MultiSkelHost {
+        fn game_base(&self) -> usize {
+            self.inner.game_base()
+        }
+        fn game_version(&self) -> u32 {
+            self.inner.game_version()
+        }
+        fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+            self.inner.query_readable_region(addr)
+        }
+        unsafe fn read_bytes_raw(&self, addr: usize, dst: &mut [u8]) -> bool {
+            self.inner.read_bytes_raw(addr, dst)
+        }
+        unsafe fn invoke_native(&self, hash: u64, args: &[u64], results: &mut [u64]) -> usize {
+            self.inner.invoke_native(hash, args, results)
+        }
+        unsafe fn call_win64(&self, func_va: usize, args: &[u64]) -> Option<u64> {
+            if func_va == self.fn_get_skel && !args.is_empty() {
+                return self
+                    .skel_by_cped
+                    .get(&(args[0] as usize))
+                    .map(|&p| p as u64);
+            }
+            None
+        }
+    }
+
+    let head_hash = joaat("SKEL_Head");
+    let seg0_table = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 8];
+    let seg0 = make_skel_data_with_table(64, &seg0_table, 1);
+
+    let mut seg1_a_table = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 8];
+    seg1_a_table[(head_hash as usize) & 7] = [head_hash, 11];
+    let seg1_a = make_skel_data_with_table(40, &seg1_a_table, 1);
+
+    let mut seg1_b_table = [[EMPTY_BONE_ID_SENTINEL, 0u32]; 8];
+    seg1_b_table[(head_hash as usize) & 7] = [head_hash, 27];
+    let seg1_b = make_skel_data_with_table(40, &seg1_b_table, 1);
+
+    let skel_a = make_skeleton(&[seg0.as_ptr() as usize, seg1_a.as_ptr() as usize], 104);
+    let skel_b = make_skeleton(&[seg0.as_ptr() as usize, seg1_b.as_ptr() as usize], 104);
+
+    let mut vtable = vec![0u8; 0xC0];
+    let fn_get_skel = vtable.as_ptr() as usize + 0x10;
+    put(&mut vtable, 0xA8, fn_get_skel.to_le_bytes());
+
+    let mut cped_a = [0u8; 0xA0];
+    let mut cped_b = [0u8; 0xA0];
+    put(&mut cped_a, 0x00, (vtable.as_ptr() as usize).to_le_bytes());
+    put(&mut cped_b, 0x00, (vtable.as_ptr() as usize).to_le_bytes());
+
+    let mut skel_by_cped = HashMap::new();
+    skel_by_cped.insert(cped_a.as_ptr() as usize, skel_a.as_ptr() as usize);
+    skel_by_cped.insert(cped_b.as_ptr() as usize, skel_b.as_ptr() as usize);
+    let host = MultiSkelHost {
+        inner: LocalTestHost::default(),
+        fn_get_skel,
+        skel_by_cped,
+    };
+
+    let anchors = ResolvedAnchors {
+        game_base: vtable.as_ptr() as usize,
+        image_size: 0x1000,
+        ..Default::default()
+    };
+    let mut engine = LiveProbeEngine::new(anchors, PathBuf::new());
+
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_a.as_ptr() as usize, None),
+        64 + 11
+    );
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_b.as_ptr() as usize, None),
+        64 + 27
+    );
+    assert_eq!(engine.npc.head_bone_by_model.len(), 2);
+    assert!(engine
+        .npc
+        .head_bone_by_model
+        .keys()
+        .all(|k| matches!(k, HeadBoneCacheKey::SkelChain(_))));
+
+    // Mutate seg1_a in place: before clear(), cached value is returned.
+    seg1_a_table[(head_hash as usize) & 7] = [head_hash, 33];
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_a.as_ptr() as usize, None),
+        64 + 11
+    );
+
+    // After clear(), cache is purged and rebuilt with updated skeleton data.
+    engine.npc.clear();
+    assert!(engine.npc.head_bone_by_model.is_empty());
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_a.as_ptr() as usize, None),
+        64 + 33
+    );
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_b.as_ptr() as usize, None),
+        64 + 27
+    );
+    assert_eq!(engine.npc.head_bone_by_model.len(), 2);
+    std::hint::black_box((&seg0_table, &seg1_a_table, &seg1_b_table, &vtable));
+}
+
+#[test]
+fn get_cped_skeleton_rejects_vtable_slot_past_image_end_or_overflow() {
+    let host = LocalTestHost::default();
+    let mut vtable = vec![0u8; 0xC0];
+    let fn_get_skel = vtable.as_ptr() as usize + 0x10;
+    put(&mut vtable, 0xA8, fn_get_skel.to_le_bytes());
+
+    let mut cped = [0u8; 0x20];
+    put(&mut cped, 0x00, (vtable.as_ptr() as usize).to_le_bytes());
+
+    // image_size stops at 0xAC: vtable is in-range, but vtable + 0xA8 + 8 exceeds image_end.
+    let engine_short = LiveProbeEngine::new(
+        ResolvedAnchors {
+            game_base: vtable.as_ptr() as usize,
+            image_size: 0xAC,
+            ..Default::default()
+        },
+        PathBuf::new(),
+    );
+    assert_eq!(
+        unsafe { engine_short.get_cped_skeleton(&host, cped.as_ptr() as usize) },
+        None
+    );
+
+    // vtable near usize::MAX would overflow vtable + 0xA8 without checked_add.
+    put(&mut cped, 0x00, (usize::MAX - 0x40).to_le_bytes());
+    let engine_overflow = LiveProbeEngine::new(
+        ResolvedAnchors {
+            game_base: 0x1000,
+            image_size: usize::MAX,
+            ..Default::default()
+        },
+        PathBuf::new(),
+    );
+    assert_eq!(
+        unsafe { engine_overflow.get_cped_skeleton(&host, cped.as_ptr() as usize) },
+        None
+    );
+    std::hint::black_box(&vtable);
+}
