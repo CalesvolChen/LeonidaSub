@@ -235,7 +235,7 @@ fn missing_bone_world_pos_falls_back_to_entity_coords_plus_offset() {
     };
     assert!(anchors.channel_health().pedestrians.is_degraded());
 
-    let engine = LiveProbeEngine::new(anchors, PathBuf::new());
+    let mut engine = LiveProbeEngine::new(anchors, PathBuf::new());
     let head = engine
         .head_position(&host, cped, Some(ped))
         .expect("entity coords fallback");

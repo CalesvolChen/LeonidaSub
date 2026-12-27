@@ -378,13 +378,13 @@ impl Reception {
                 }
                 let index = first + n;
                 self.member(host, a, base.checked_add(index * 0xa8)?, car, listener)?;
-                live -= 1;
+                live = live.saturating_sub(1);
                 if live == 0 {
                     return (read_ptr(host, slot)? == pool).then_some(());
                 }
             }
         }
-        None
+        (read_ptr(host, slot)? == pool).then_some(())
     }
 }
 

@@ -17,6 +17,14 @@ const NEG_CACHE_TTL_MS: u64 = 2_000;
 const CLOCK_REFRESH_OPS: u32 = 1024;
 pub const MIN_USER_ADDR: usize = 0x1_0000;
 pub const MAX_USER_ADDR: usize = 0x7FFF_FFFF_0000;
+const MAX_NEG_SCAN_PAGES: usize = 64;
+const TEXT_READ_CHUNK: usize = 1024 * 1024;
+const MAX_TEXT_SECTION_BYTES: usize = 512 * 1024 * 1024;
+
+#[inline]
+pub const fn is_valid_user_ptr(addr: usize) -> bool {
+    addr >= MIN_USER_ADDR && addr < MAX_USER_ADDR
+}
 
 #[derive(Clone, Copy, Default)]
 struct CachedRegion {
@@ -111,10 +119,26 @@ impl ReadableRegionCache {
                 return Some(true);
             }
         }
-        let page = addr & !0xFFF;
-        let neg = self.neg_pages[Self::neg_idx(page)];
-        if neg.page == page && now < neg.expires_ms {
-            return Some(false);
+        let first_page = addr & !0xFFF;
+        let last_page = (end - 1) & !0xFFF;
+        let page_count = ((last_page - first_page) >> 12) + 1;
+        if page_count <= MAX_NEG_SCAN_PAGES {
+            let mut page = first_page;
+            loop {
+                let neg = self.neg_pages[Self::neg_idx(page)];
+                if neg.page == page && now < neg.expires_ms {
+                    return Some(false);
+                }
+                if page == last_page {
+                    break;
+                }
+                page += 0x1000;
+            }
+        } else {
+            let neg = self.neg_pages[Self::neg_idx(first_page)];
+            if neg.page == first_page && now < neg.expires_ms {
+                return Some(false);
+            }
         }
         None
     }
@@ -190,6 +214,34 @@ impl ReadableRegionCache {
         self.neg_pages = [NegPage::default(); NEG_CACHE_SLOTS];
     }
 
+    pub fn invalidate(&mut self, addr: usize, len: usize) {
+        let Some(end) = addr.checked_add(len.max(1)) else {
+            return;
+        };
+        for entry in &mut self.mru {
+            if entry.base != 0 && entry.base < end && addr < entry.limit {
+                *entry = CachedRegion::default();
+            }
+        }
+        let first_chunk = addr >> 16;
+        let last_chunk = (end - 1) >> 16;
+        let chunk_count = (last_chunk - first_chunk) + 1;
+        if chunk_count >= REGION_CACHE_SLOTS {
+            self.entries = [CachedRegion::default(); REGION_CACHE_SLOTS];
+            return;
+        }
+        for chunk in first_chunk..=last_chunk {
+            let idx = Self::slot_idx(chunk << 16);
+            for probe in 0..4 {
+                let slot = (idx + probe) & REGION_CACHE_MASK;
+                let entry = &mut self.entries[slot];
+                if entry.base != 0 && entry.base < end && addr < entry.limit {
+                    *entry = CachedRegion::default();
+                }
+            }
+        }
+    }
+
     pub fn is_readable(&mut self, host: &dyn RuntimeHost, addr: usize, len: usize) -> bool {
         if !(MIN_USER_ADDR..MAX_USER_ADDR).contains(&addr) || len == 0 {
             return false;
@@ -261,6 +313,13 @@ pub fn is_readable(host: &dyn RuntimeHost, addr: usize, len: usize) -> bool {
     REGION_CACHE.with(|c| c.borrow_mut().is_readable(host, addr, len))
 }
 
+/// Invalidate cached readable regions overlapping `[addr, addr + len)` after a failed read.
+pub fn invalidate_region(addr: usize, len: usize) {
+    REGION_CACHE.with(|c| {
+        c.borrow_mut().invalidate(addr, len);
+    });
+}
+
 /// Safely copy a `Copy` value from `addr` after region validation.
 pub fn read_copy<T: Copy>(host: &dyn RuntimeHost, addr: usize) -> Option<T> {
     let len = size_of::<T>();
@@ -272,6 +331,7 @@ pub fn read_copy<T: Copy>(host: &dyn RuntimeHost, addr: usize) -> Option<T> {
     if unsafe { host.read_bytes_raw(addr, dst) } {
         Some(unsafe { val.assume_init() })
     } else {
+        invalidate_region(addr, len);
         None
     }
 }
@@ -290,21 +350,35 @@ pub fn read_bytes(host: &dyn RuntimeHost, addr: usize, buf: &mut [u8]) -> bool {
     if !is_readable(host, addr, buf.len()) {
         return false;
     }
-    unsafe { host.read_bytes_raw(addr, buf) }
+    if unsafe { host.read_bytes_raw(addr, buf) } {
+        true
+    } else {
+        invalidate_region(addr, buf.len());
+        false
+    }
 }
 
-/// Safely read a NUL-terminated C string up to `max_len` bytes.
+/// Safely read a NUL-terminated C string up to `max_len` bytes using page-safe chunked reads.
 pub fn read_cstr(host: &dyn RuntimeHost, addr: usize, max_len: usize) -> Option<String> {
-    if addr == 0 || max_len == 0 {
+    if !is_valid_user_ptr(addr) || max_len == 0 {
         return None;
     }
     let mut bytes = Vec::with_capacity(max_len.min(256));
-    for i in 0..max_len {
-        let b = read_copy::<u8>(host, addr + i)?;
-        if b == 0 {
+    let mut chunk = [0u8; 64];
+    let mut offset = 0usize;
+    while offset < max_len {
+        let cur = addr.checked_add(offset)?;
+        let page_rem = 0x1000 - (cur & 0xFFF);
+        let to_read = (max_len - offset).min(chunk.len()).min(page_rem);
+        if !read_bytes(host, cur, &mut chunk[..to_read]) {
+            return None;
+        }
+        if let Some(nul) = chunk[..to_read].iter().position(|&b| b == 0) {
+            bytes.extend_from_slice(&chunk[..nul]);
             return Some(String::from_utf8_lossy(&bytes).into_owned());
         }
-        bytes.push(b);
+        bytes.extend_from_slice(&chunk[..to_read]);
+        offset += to_read;
     }
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -325,7 +399,7 @@ impl PeImageBounds {
         if dos_magic != 0x5A4D {
             return None;
         }
-        let e_lfanew = read_copy::<i32>(host, base + 0x3C)?;
+        let e_lfanew = read_copy::<i32>(host, base.checked_add(0x3C)?)?;
         if e_lfanew <= 0 {
             return None;
         }
@@ -335,31 +409,34 @@ impl PeImageBounds {
             return None;
         }
 
-        let num_sections = read_copy::<u16>(host, nt + 6)? as usize;
-        let opt_size = read_copy::<u16>(host, nt + 20)? as usize;
-        let opt_magic = read_copy::<u16>(host, nt + 24)?;
+        let num_sections = read_copy::<u16>(host, nt.checked_add(6)?)? as usize;
+        let opt_size = read_copy::<u16>(host, nt.checked_add(20)?)? as usize;
+        let opt_header = nt.checked_add(24)?;
+        let opt_magic = read_copy::<u16>(host, opt_header)?;
         if opt_magic != 0x020B {
             return None;
         }
-        let image_size = read_copy::<u32>(host, nt + 24 + 56)? as usize;
-        let sec_table = nt + 24 + opt_size;
+        let image_size = read_copy::<u32>(host, opt_header.checked_add(56)?)? as usize;
+        let sec_table = opt_header.checked_add(opt_size)?;
 
-        let mut text_start = base;
-        let mut text_size = image_size;
+        let mut text_section = None;
         for i in 0..num_sections {
-            let sec = sec_table + i * 40;
+            let sec = sec_table.checked_add(i.checked_mul(40)?)?;
             let mut name = [0u8; 8];
             if !read_bytes(host, sec, &mut name) {
                 break;
             }
-            if &name[..5] == b".text" {
-                let vsize = read_copy::<u32>(host, sec + 8)? as usize;
-                let rva = read_copy::<u32>(host, sec + 12)? as usize;
-                text_start = base + rva;
-                text_size = vsize;
+            if name == *b".text\0\0\0" {
+                let vsize = read_copy::<u32>(host, sec.checked_add(8)?)? as usize;
+                let rva = read_copy::<u32>(host, sec.checked_add(12)?)? as usize;
+                if vsize == 0 || rva.checked_add(vsize).is_none_or(|end| end > image_size) {
+                    return None;
+                }
+                text_section = Some((base.checked_add(rva)?, vsize));
                 break;
             }
         }
+        let (text_start, text_size) = text_section?;
 
         Some(Self {
             image_base: base,
@@ -367,6 +444,26 @@ impl PeImageBounds {
             text_start,
             text_size,
         })
+    }
+
+    /// Read the `.text` section into a buffer in bounded chunks through `host`.
+    pub fn read_text(&self, host: &dyn RuntimeHost) -> Option<Vec<u8>> {
+        if self.text_size == 0 || self.text_size > MAX_TEXT_SECTION_BYTES {
+            return None;
+        }
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(self.text_size).ok()?;
+        buf.resize(self.text_size, 0);
+        let mut offset = 0usize;
+        while offset < self.text_size {
+            let len = (self.text_size - offset).min(TEXT_READ_CHUNK);
+            let addr = self.text_start.checked_add(offset)?;
+            if !read_bytes(host, addr, &mut buf[offset..offset + len]) {
+                return None;
+            }
+            offset += len;
+        }
+        Some(buf)
     }
 
     /// Return a byte slice over `.text` if the entire section is readable in the current address space.
@@ -492,5 +589,230 @@ mod tests {
         }
         let (cached_calls, _, _) = take_virtual_query_stats();
         assert_eq!(cached_calls, 0);
+    }
+
+    #[test]
+    fn pe_bounds_matches_exact_text_section_and_rejects_missing_text() {
+        let host = LocalTestHost::default();
+        let mut img = vec![0u8; 0x400];
+        img[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
+        img[0x3C..0x40].copy_from_slice(&0x80i32.to_le_bytes());
+        let nt = 0x80;
+        img[nt..nt + 4].copy_from_slice(&0x0000_4550u32.to_le_bytes());
+        img[nt + 6..nt + 8].copy_from_slice(&2u16.to_le_bytes()); // 2 sections
+        img[nt + 20..nt + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+        img[nt + 24..nt + 26].copy_from_slice(&0x020Bu16.to_le_bytes());
+        img[nt + 24 + 56..nt + 24 + 60].copy_from_slice(&0x400u32.to_le_bytes());
+
+        let sec0 = nt + 24 + 0xF0;
+        img[sec0..sec0 + 8].copy_from_slice(b".textbss");
+        img[sec0 + 8..sec0 + 12].copy_from_slice(&0x40u32.to_le_bytes());
+        img[sec0 + 12..sec0 + 16].copy_from_slice(&0x200u32.to_le_bytes());
+
+        let sec1 = sec0 + 40;
+        img[sec1..sec1 + 8].copy_from_slice(b".data\0\0\0");
+        img[sec1 + 8..sec1 + 12].copy_from_slice(&0x40u32.to_le_bytes());
+        img[sec1 + 12..sec1 + 16].copy_from_slice(&0x280u32.to_le_bytes());
+
+        let base = img.as_ptr() as usize;
+        // Must NOT match `.textbss` or fall back to whole image.
+        assert!(PeImageBounds::from_base(&host, base).is_none());
+
+        // Rename sec1 to exact `.text\0\0\0`.
+        img[sec1..sec1 + 8].copy_from_slice(b".text\0\0\0");
+        let bounds = PeImageBounds::from_base(&host, base).expect("exact .text");
+        assert_eq!(bounds.text_start, base + 0x280);
+        assert_eq!(bounds.text_size, 0x40);
+        assert_eq!(bounds.read_text(&host).unwrap().len(), 0x40);
+    }
+
+    #[test]
+    fn cross_page_negative_cache_and_read_failure_invalidation() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct ControlledHost {
+            page0: usize,
+            page1_readable: AtomicBool,
+            read_ok: AtomicBool,
+            queries: AtomicUsize,
+        }
+
+        impl RuntimeHost for ControlledHost {
+            fn game_base(&self) -> usize {
+                0
+            }
+            fn game_version(&self) -> u32 {
+                0
+            }
+            fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+                self.queries.fetch_add(1, Ordering::Relaxed);
+                let page = addr & !0xFFF;
+                if page == self.page0
+                    || (page == self.page0 + 0x1000 && self.page1_readable.load(Ordering::Relaxed))
+                {
+                    Some((page, page + 0x1000))
+                } else {
+                    None
+                }
+            }
+            unsafe fn read_bytes_raw(&self, _addr: usize, dst: &mut [u8]) -> bool {
+                if !self.read_ok.load(Ordering::Relaxed) {
+                    return false;
+                }
+                dst.fill(0xAA);
+                true
+            }
+            unsafe fn invoke_native(&self, _: u64, _: &[u64], _: &mut [u64]) -> usize {
+                0
+            }
+            unsafe fn call_win64(&self, _: usize, _: &[u64]) -> Option<u64> {
+                None
+            }
+        }
+
+        let host = ControlledHost {
+            page0: 0x0020_0000,
+            page1_readable: AtomicBool::new(false),
+            read_ok: AtomicBool::new(true),
+            queries: AtomicUsize::new(0),
+        };
+        clear_region_cache();
+        begin_frame();
+
+        // Cross-page read fails on page 1 and caches page 1 negatively.
+        assert!(!is_readable(&host, host.page0 + 0xFF0, 0x20));
+        let q1 = host.queries.load(Ordering::Relaxed);
+        assert!(!is_readable(&host, host.page0 + 0xFF0, 0x20));
+        assert_eq!(host.queries.load(Ordering::Relaxed), q1);
+
+        // Read failure invalidates positive cache for page 0 without poisoning it.
+        assert!(is_readable(&host, host.page0, 8));
+        let q_before = host.queries.load(Ordering::Relaxed);
+        host.read_ok.store(false, Ordering::Relaxed);
+        assert!(read_copy::<u64>(&host, host.page0).is_none());
+        assert!(is_readable(&host, host.page0, 8));
+        assert!(host.queries.load(Ordering::Relaxed) > q_before);
+    }
+
+    #[test]
+    fn cross_page_invalidate_does_not_poison_readable_first_page() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct TwoPageHost {
+            page1: usize,
+            page2_readable: AtomicBool,
+        }
+
+        impl RuntimeHost for TwoPageHost {
+            fn game_base(&self) -> usize {
+                0
+            }
+            fn game_version(&self) -> u32 {
+                0
+            }
+            fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+                let page = addr & !0xFFF;
+                if page == self.page1
+                    || (page == self.page1 + 0x1000 && self.page2_readable.load(Ordering::Relaxed))
+                {
+                    Some((page, page + 0x1000))
+                } else {
+                    None
+                }
+            }
+            unsafe fn read_bytes_raw(&self, addr: usize, dst: &mut [u8]) -> bool {
+                let end = addr + dst.len();
+                let page2 = self.page1 + 0x1000;
+                if end > page2 && !self.page2_readable.load(Ordering::Relaxed) {
+                    return false;
+                }
+                dst.fill(0x55);
+                true
+            }
+            unsafe fn invoke_native(&self, _: u64, _: &[u64], _: &mut [u64]) -> usize {
+                0
+            }
+            unsafe fn call_win64(&self, _: usize, _: &[u64]) -> Option<u64> {
+                None
+            }
+        }
+
+        let host = TwoPageHost {
+            page1: 0x0040_0000,
+            page2_readable: AtomicBool::new(true),
+        };
+        clear_region_cache();
+        begin_frame();
+
+        // Warm positive cache for both pages, then unmap page 2.
+        assert!(is_readable(&host, host.page1 + 0xFF0, 0x20));
+        host.page2_readable.store(false, Ordering::Relaxed);
+
+        // Cross-page read fails and calls invalidate on [page1 + 0xFF0, page1 + 0x1010).
+        let mut buf = [0u8; 0x20];
+        assert!(!read_bytes(&host, host.page1 + 0xFF0, &mut buf));
+
+        // Reading page 1 alone must succeed immediately without a 2s negative-cache poison.
+        assert!(is_readable(&host, host.page1, 8));
+        assert_eq!(
+            read_copy::<u64>(&host, host.page1),
+            Some(0x5555_5555_5555_5555)
+        );
+        assert!(!is_readable(&host, host.page1 + 0xFF0, 0x20));
+    }
+
+    #[test]
+    fn invalidate_clears_all_intermediate_64k_slots_and_huge_spans() {
+        let mut cache = ReadableRegionCache::new();
+        let base = 0x1000_0000usize;
+        let span = 1024 * 1024; // 1 MiB = 16 x 64 KiB chunks
+
+        for i in 0..16 {
+            let chunk_base = base + i * 0x1_0000;
+            cache.insert_positive(chunk_base, chunk_base, chunk_base + 0x1_0000);
+        }
+        // Verify middle chunk hits before invalidation.
+        let mid = base + 8 * 0x1_0000;
+        assert_eq!(cache.lookup(mid, mid + 0x100), Some(true));
+
+        cache.invalidate(base, span);
+        for i in 0..16 {
+            let chunk_base = base + i * 0x1_0000;
+            assert_eq!(cache.lookup(chunk_base, chunk_base + 0x100), None);
+        }
+
+        // Huge span exceeding REGION_CACHE_SLOTS clears the entire table.
+        let other = 0x4000_0000usize;
+        cache.insert_positive(other, other, other + 0x1_0000);
+        cache.invalidate(base, REGION_CACHE_SLOTS * 0x1_0000);
+        assert!(cache.entries.iter().all(|e| e.base == 0));
+    }
+
+    #[test]
+    fn pe_bounds_rejects_oversized_text_vsize_without_oom() {
+        let host = LocalTestHost::default();
+        let mut img = vec![0u8; 0x400];
+        img[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
+        img[0x3C..0x40].copy_from_slice(&0x80i32.to_le_bytes());
+        let nt = 0x80;
+        img[nt..nt + 4].copy_from_slice(&0x0000_4550u32.to_le_bytes());
+        img[nt + 6..nt + 8].copy_from_slice(&1u16.to_le_bytes());
+        img[nt + 20..nt + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+        img[nt + 24..nt + 26].copy_from_slice(&0x020Bu16.to_le_bytes());
+
+        // Malformed PE header claiming a 3 GiB image and 2 GiB .text virtual size.
+        let huge_image_size = 0xC000_0000u32;
+        let huge_vsize = 0x8000_0000u32;
+        img[nt + 24 + 56..nt + 24 + 60].copy_from_slice(&huge_image_size.to_le_bytes());
+
+        let sec0 = nt + 24 + 0xF0;
+        img[sec0..sec0 + 8].copy_from_slice(b".text\0\0\0");
+        img[sec0 + 8..sec0 + 12].copy_from_slice(&huge_vsize.to_le_bytes());
+        img[sec0 + 12..sec0 + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+
+        let base = img.as_ptr() as usize;
+        let bounds = PeImageBounds::from_base(&host, base).expect("header parses");
+        assert_eq!(bounds.text_size, huge_vsize as usize);
+        assert!(bounds.read_text(&host).is_none());
     }
 }

@@ -276,14 +276,16 @@ fn known_program_waits_for_matching_duration_and_never_borrows_the_previous_stre
     r.memory.put(SLOT + 0x350, 61f64.to_le_bytes());
     let pending = r.poll(false);
     assert!(!pending.radio_caption.visible && !pending.lyrics.visible);
-    for duration in [60.0f64, 0.0] {
-        r.memory.put(SLOT + 0x350, duration.to_le_bytes());
-        let snap = r.poll(false);
-        assert!(snap.radio_caption.visible && !snap.lyrics.visible);
-        r.memory.put(NOW, 70.01f64.to_le_bytes());
-        assert!(!r.poll(false).radio_caption.visible);
-        r.memory.put(NOW, 11f64.to_le_bytes());
-    }
+    // slot_duration == 0.0 must also wait rather than bypassing [M1_PROGRAM_WAIT].
+    r.memory.put(SLOT + 0x350, 0.0f64.to_le_bytes());
+    let zero_dur = r.poll(false);
+    assert!(!zero_dur.radio_caption.visible && !zero_dur.lyrics.visible);
+    r.memory.put(SLOT + 0x350, 60.0f64.to_le_bytes());
+    let snap = r.poll(false);
+    assert!(snap.radio_caption.visible && !snap.lyrics.visible);
+    r.memory.put(NOW, 70.01f64.to_le_bytes());
+    assert!(!r.poll(false).radio_caption.visible);
+    r.memory.put(NOW, 11f64.to_le_bytes());
     r.memory.put(ENTITY + 0x38c, 3u32.to_le_bytes());
     assert!(!r.poll(false).radio_caption.visible);
     r.memory.put(ENTITY + 0x38c, 1u32.to_le_bytes());
@@ -292,6 +294,30 @@ fn known_program_waits_for_matching_duration_and_never_borrows_the_previous_stre
     assert!(!missing.radio_caption.visible && !missing.lyrics.visible);
     r.db.radio.by_recording.insert(MUSIC, (0, 60_000));
     r.memory.put(ENTRY + 8, MUSIC.to_le_bytes());
+    assert!(r.poll(false).lyrics.visible);
+}
+
+#[test]
+fn prebuffered_negative_play_time_is_ignored_and_stalled_clock_hides_captions() {
+    let mut r = Radio::new();
+    r.memory.put(ENTRY + 8, MUSIC.to_le_bytes());
+
+    // Pre-buffered slot: start_time=10.0, now=9.0 -> play_t = -1.0 < -0.05 -> None (hidden).
+    r.memory.put(NOW, 9.0f64.to_le_bytes());
+    assert!(!r.poll(false).lyrics.visible);
+
+    // Valid playback starts at 11.0 (play_t = 1.0).
+    r.memory.put(NOW, 11.0f64.to_le_bytes());
+    assert!(r.poll(false).lyrics.visible);
+
+    // Clock stays frozen at 11.0 across consecutive polls -> hidden once stall threshold is reached.
+    for _ in 0..RADIO_CLOCK_STALL_POLLS - 1 {
+        assert!(r.poll(false).lyrics.visible);
+    }
+    assert!(!r.poll(false).lyrics.visible);
+
+    // Advancing the clock resumes lyrics immediately.
+    r.memory.put(NOW, 11.5f64.to_le_bytes());
     assert!(r.poll(false).lyrics.visible);
 }
 

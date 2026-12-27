@@ -629,3 +629,100 @@ fn evasion_native_fallback_does_not_flap_between_250ms_polls() {
     assert!(s.snapshot.police.visible && s.snapshot.police.caption_visible);
     assert_eq!(s.snapshot.police.location_text.as_deref(), Some("港口"));
 }
+
+#[test]
+fn evasion_flashing_stars_with_zero_wanted_object_stays_stable_across_polls() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[repr(C)]
+    struct FakeWantedObj {
+        pad: [u8; 0x5F2C],
+        stars: u32,
+    }
+
+    struct ToggleScoreHost {
+        inner: LocalTestHost,
+        score: AtomicU64,
+    }
+
+    impl RuntimeHost for ToggleScoreHost {
+        fn game_base(&self) -> usize {
+            self.inner.game_base()
+        }
+        fn game_version(&self) -> u32 {
+            self.inner.game_version()
+        }
+        fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+            self.inner.query_readable_region(addr)
+        }
+        unsafe fn read_bytes_raw(&self, addr: usize, dst: &mut [u8]) -> bool {
+            self.inner.read_bytes_raw(addr, dst)
+        }
+        fn native_exists(&self, hash: u64) -> bool {
+            hash == natives::HASH_GET_WANTED_SCORE || self.inner.native_exists(hash)
+        }
+        unsafe fn invoke_native(&self, hash: u64, args: &[u64], results: &mut [u64]) -> usize {
+            if hash == natives::HASH_GET_WANTED_SCORE {
+                if let Some(slot) = results.first_mut() {
+                    *slot = self.score.load(Ordering::Relaxed);
+                }
+                return 1;
+            }
+            self.inner.invoke_native(hash, args, results)
+        }
+        unsafe fn call_win64(&self, func_va: usize, args: &[u64]) -> Option<u64> {
+            self.inner.call_win64(func_va, args)
+        }
+    }
+
+    unsafe extern "C" fn always_zero(_ped: *mut c_void) -> i32 {
+        0
+    }
+    unsafe extern "C" fn wanted_obj_from_ped(ped: *mut c_void) -> usize {
+        (*ped.cast::<Entity>()).a as usize
+    }
+
+    let wanted_obj = Box::new(FakeWantedObj {
+        pad: [0u8; 0x5F2C],
+        stars: 0,
+    });
+    let mut s = Scanner::new();
+    s.engine.anchors.fn_get_ped_wanted_level = Some(always_zero as *const () as usize);
+    s.engine.anchors.fn_get_ped_wanted_object = Some(wanted_obj_from_ped as *const () as usize);
+    s.engine.anchors.wanted_level_offset = Some(0x5F2C);
+
+    let host = ToggleScoreHost {
+        inner: LocalTestHost::default(),
+        score: AtomicU64::new(500),
+    };
+    let db = database();
+    let ped = Ped {
+        a: std::ptr::from_ref(wanted_obj.as_ref()) as usize as u64,
+        b: 1,
+    };
+
+    // Poll 0 (0ms): native poll detects evasion score > 0 -> wanted = 1.
+    // Polls 1..=3 (75ms, 150ms, 225ms): wanted_obj+0x5F2C == 0 must NOT clear evasion_score_active.
+    for tick_idx in 0..4 {
+        s.engine
+            .poll_police_scanner(&host, ped, Some(&db), &s.cfg, &mut s.snapshot, 0.075, false);
+        assert_eq!(s.snapshot.police.wanted_level, 1, "tick {tick_idx}");
+        assert!(
+            s.snapshot.police.visible && s.snapshot.police.caption_visible,
+            "tick {tick_idx} lost caption or visibility"
+        );
+        assert_eq!(
+            s.snapshot.police.location_text.as_deref(),
+            Some("港口"),
+            "tick {tick_idx} wiped FSM"
+        );
+    }
+
+    // Once native wanted_score drops to 0 on next 250ms poll, cleanly clear to 0.
+    host.score.store(0, Ordering::Relaxed);
+    s.engine.last_wanted_poll = Instant::now() - Duration::from_secs(1);
+    s.engine
+        .poll_police_scanner(&host, ped, Some(&db), &s.cfg, &mut s.snapshot, 0.075, false);
+    assert_eq!(s.snapshot.police.wanted_level, 0);
+    assert!(!s.snapshot.police.visible);
+}

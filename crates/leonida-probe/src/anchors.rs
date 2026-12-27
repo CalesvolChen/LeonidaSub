@@ -44,6 +44,10 @@ const PAT_PED_VEHICLE: &str =
     "8B 8F 9C 00 00 00 E8 ? ? ? ? 48 85 C0 74 40 48 8B 88 98 08 00 00 48 85 C9 74 34 F6 40 10 20 74 2E 8B 89 9C 00 00 00 E8 ? ? ? ? 48 85 C0 74 1E";
 const PAT_SCANNER_LISTENERS: &str =
     "80 F9 02 73 17 0F B6 C1 48 8D 0D ? ? ? ? 48 69 C0 B0 10 00 00 48 8D 44 08 30 C3";
+const PAT_SUBTITLE_MGR_INIT: &str =
+    "56 48 83 EC 20 B9 F0 09 00 00 E8 ? ? ? ? 48 89 C6 48 85 C0 74 08 48 89 F1 E8 ? ? ? ? 48 89 35 ? ? ? ?";
+const PAT_SUBTITLE_MGR_SHUTDOWN: &str =
+    "56 48 83 EC 20 48 8B 35 ? ? ? ? 48 85 F6 74 20 48 89 F1 E8 ? ? ? ? BA F0 09 00 00 48 89 F1";
 
 /// Per-channel anchor health for graceful degradation and startup/diagnostic reporting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +151,8 @@ pub struct ResolvedAnchors {
     pub vt_scanner_speech_phrase: Option<usize>,
     pub vt_speech_sound: Option<usize>,
     pub g_active_speech_pool_slot: Option<usize>,
+    /// Optional read-only native story subtitle manager pointer slot (`.data` RVA `0xAB7ECA0`).
+    pub g_subtitle_manager_slot: Option<usize>,
 }
 
 impl ResolvedAnchors {
@@ -169,9 +175,10 @@ impl ResolvedAnchors {
         };
         out.image_size = bounds.image_size;
 
-        let Some(text_slice) = (unsafe { bounds.text_slice(host) }) else {
+        let Some(text_buf) = bounds.read_text(host) else {
             return out;
         };
+        let text_slice = text_buf.as_slice();
         let scan_start = bounds.text_start;
         out.text_size = text_slice.len();
 
@@ -336,6 +343,25 @@ impl ResolvedAnchors {
                 .then_some(stride)
         })();
 
+        out.g_subtitle_manager_slot = (|| {
+            let end = game_base.checked_add(bounds.image_size)?;
+            let valid_slot = |slot: usize| {
+                (slot >= game_base
+                    && slot.is_multiple_of(8)
+                    && slot.checked_add(8).is_some_and(|s_end| s_end <= end))
+                .then_some(slot)
+            };
+            if let Some(off) = find_pattern(text_slice, PAT_SUBTITLE_MGR_INIT) {
+                if let Some(slot) =
+                    resolve_rip_rel32(host, scan_start + off + 0x1F, 3, 7).and_then(valid_slot)
+                {
+                    return Some(slot);
+                }
+            }
+            let off = find_pattern(text_slice, PAT_SUBTITLE_MGR_SHUTDOWN)?;
+            resolve_rip_rel32(host, scan_start + off + 5, 3, 7).and_then(valid_slot)
+        })();
+
         let _ = game_version;
         out
     }
@@ -490,6 +516,7 @@ impl ResolvedAnchors {
             self.game_base, self.image_size, self.text_size
         )];
         lines.extend(self.entries().map(|(name, value)| fmt(name, value)));
+        lines.push(fmt("g_SubtitleManager_slot", self.g_subtitle_manager_slot));
         lines
     }
 
@@ -560,6 +587,7 @@ mod tests {
             vt_scanner_speech_phrase: Some(23),
             vt_speech_sound: Some(24),
             g_active_speech_pool_slot: Some(25),
+            g_subtitle_manager_slot: Some(26),
         }
     }
 

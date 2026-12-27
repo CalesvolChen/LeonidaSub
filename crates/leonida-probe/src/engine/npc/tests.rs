@@ -522,3 +522,81 @@ fn los_cache_respects_ttl_and_clear() {
     state.clear();
     assert_eq!(state.cached_los(0x1000, t0), None);
 }
+
+#[test]
+fn per_model_head_bone_cache_distinguishes_skeletons() {
+    use std::collections::HashMap;
+
+    struct BoneHost {
+        inner: LocalTestHost,
+        bones: HashMap<Ped, i32>,
+    }
+
+    impl RuntimeHost for BoneHost {
+        fn game_base(&self) -> usize {
+            self.inner.game_base()
+        }
+        fn game_version(&self) -> u32 {
+            self.inner.game_version()
+        }
+        fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+            self.inner.query_readable_region(addr)
+        }
+        unsafe fn read_bytes_raw(&self, addr: usize, dst: &mut [u8]) -> bool {
+            self.inner.read_bytes_raw(addr, dst)
+        }
+        unsafe fn invoke_native(&self, hash: u64, args: &[u64], results: &mut [u64]) -> usize {
+            if hash == natives::HASH_GET_ENTITY_BONE_INDEX_BY_NAME
+                && args.len() >= 2
+                && !results.is_empty()
+            {
+                let ped = Ped {
+                    a: args[0],
+                    b: args[1],
+                };
+                results[0] = self.bones.get(&ped).copied().unwrap_or(-1) as i64 as u64;
+                return 1;
+            }
+            self.inner.invoke_native(hash, args, results)
+        }
+        unsafe fn call_win64(&self, func_va: usize, args: &[u64]) -> Option<u64> {
+            self.inner.call_win64(func_va, args)
+        }
+    }
+
+    let model_a = [0u8; 16];
+    let model_b = [0u8; 16];
+    let mut cped_a = [0u8; 0xA0];
+    let mut cped_b = [0u8; 0xA0];
+    put(&mut cped_a, 0x20, (model_a.as_ptr() as usize).to_le_bytes());
+    put(&mut cped_b, 0x20, (model_b.as_ptr() as usize).to_le_bytes());
+
+    let ped_a = Ped { a: 10, b: 1 };
+    let ped_b = Ped { a: 20, b: 2 };
+    let mut bones = HashMap::new();
+    bones.insert(ped_a, 142);
+    bones.insert(ped_b, 218);
+    let host = BoneHost {
+        inner: LocalTestHost::default(),
+        bones,
+    };
+
+    let mut engine = LiveProbeEngine::new(ResolvedAnchors::default(), PathBuf::new());
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_a.as_ptr() as usize, Some(ped_a)),
+        142
+    );
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_b.as_ptr() as usize, Some(ped_b)),
+        218
+    );
+    // Subsequent lookup with ped=None still hits per-model cache.
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_a.as_ptr() as usize, None),
+        142
+    );
+    assert_eq!(
+        engine.resolve_head_bone_for_ped(&host, cped_b.as_ptr() as usize, None),
+        218
+    );
+}

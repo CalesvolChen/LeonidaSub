@@ -1,13 +1,15 @@
 //! Ambient speech playback and overhead projection on the script thread.
 
 use super::{
-    is_readable, natives, read_bytes, read_copy, read_ptr, Entity, FxHashMap, HudSnapshot, Instant,
-    LeonidaConfig, LiveProbeEngine, OverheadCaption, Ped, SubtitleDatabase,
+    is_readable, is_valid_user_ptr, natives, read_bytes, read_copy, read_ptr, Entity, FxHashMap,
+    HudSnapshot, Instant, LeonidaConfig, LiveProbeEngine, OverheadCaption, Ped, SubtitleDatabase,
     VERIFIED_SKEL_HEAD_BONE_IDX,
 };
 use crate::host::RuntimeHost;
 use crate::types::ScrVector3;
-use leonida_core::{config::NpcOverheadConfig, ChannelDisplayMode, SubtitleCue};
+use leonida_core::{
+    config::NpcOverheadConfig, joaat, partial_joaat, ChannelDisplayMode, SubtitleCue,
+};
 use leonida_db::{NpcIndex, PoliceTrack};
 use std::mem::size_of;
 use std::sync::Arc;
@@ -19,12 +21,11 @@ mod tests;
 const DEFAULT_HEAD_Z_FALLBACK: f32 = 0.72;
 const MAX_NEARBY_PEDS: usize = 256;
 const MAX_NEARBY_ARRAY_HEADER_COUNT: usize = 4096;
-const MIN_USER_ADDR: usize = 0x1_0000;
-const MAX_USER_ADDR: usize = 0x7FFF_FFFF_0000;
 const MAX_LOOKUP_CACHE_ENTRIES: usize = 512;
 const MAX_LOS_CACHE_ENTRIES: usize = 256;
+const MAX_HEAD_BONE_CACHE_ENTRIES: usize = 64;
 const LOS_CACHE_TTL: Duration = Duration::from_millis(600);
-const MAX_LOS_CHECKS_PER_TICK: usize = 1;
+const MAX_LOS_CHECKS_PER_TICK: usize = 4;
 const LOS_DISTANCE_MARGIN_M: f32 = 3.0;
 
 #[repr(C, align(16))]
@@ -108,7 +109,7 @@ impl LookupCache {
 pub(super) struct NpcState {
     speakers: FxHashMap<usize, Speaker>,
     los_cache: FxHashMap<usize, LosEntry>,
-    los_cursor: usize,
+    head_bone_by_model: FxHashMap<usize, i32>,
     lookup_cache: LookupCache,
     last_player_pos: Option<ScrVector3>,
     last_speech_q_count: u32,
@@ -119,7 +120,6 @@ impl NpcState {
     pub(super) fn clear(&mut self) {
         self.speakers.clear();
         self.los_cache.clear();
-        self.los_cursor = 0;
         self.last_player_pos = None;
     }
 
@@ -465,46 +465,56 @@ impl LiveProbeEngine {
             return;
         }
         let max_dist_sq = (cfg.max_distance_m + LOS_DISTANCE_MARGIN_M).powi(2);
-        let start = self.npc.los_cursor % peds.len();
-        let mut los_checks_used = 0usize;
-        for offset in 0..peds.len() {
-            let idx = (start + offset) % peds.len();
-            let ped = peds[idx];
+        let mut uncached = Vec::new();
+        for ped in peds {
             let Some(cped) = self.resolve_ped(host, ped) else {
                 continue;
             };
             let Some(source) = self.speech_source(host, cped, Some(ped)) else {
                 continue;
             };
-            if cfg.require_line_of_sight {
-                if let Some(ped_pos) = natives::get_entity_coords(host, ped, true) {
-                    if distance_sq(player_pos, ped_pos) > max_dist_sq {
-                        continue;
-                    }
-                }
-                if let Some(clear) = self.npc.cached_los(cped, now) {
-                    if !clear {
-                        continue;
-                    }
-                } else if los_checks_used < MAX_LOS_CHECKS_PER_TICK {
-                    los_checks_used += 1;
-                    let clear = natives::has_entity_clear_los_to_entity(host, player, ped, 1);
-                    self.npc.record_los(cped, clear, now);
-                    self.npc.los_cursor = (idx + 1) % peds.len();
-                    if !clear {
-                        continue;
-                    }
-                } else if !self.npc.speakers.contains_key(&cped) {
-                    continue;
-                }
+            if !cfg.require_line_of_sight {
+                self.npc.remember(cped, source);
+                continue;
             }
-            self.npc.remember(cped, source);
+            let dist_sq = match natives::get_entity_coords(host, ped, true) {
+                Some(ped_pos) => {
+                    let d2 = distance_sq(player_pos, ped_pos);
+                    if d2 > max_dist_sq {
+                        continue;
+                    }
+                    d2
+                }
+                None => 0.0,
+            };
+            if let Some(clear) = self.npc.cached_los(cped, now) {
+                if clear {
+                    self.npc.remember(cped, source);
+                }
+            } else {
+                uncached.push((cped, source, ped, dist_sq));
+            }
+        }
+        if uncached.is_empty() {
+            return;
+        }
+        uncached.sort_unstable_by(|a, b| a.3.total_cmp(&b.3));
+        for (i, (cped, source, ped, _)) in uncached.into_iter().enumerate() {
+            if i < MAX_LOS_CHECKS_PER_TICK {
+                let clear = natives::has_entity_clear_los_to_entity(host, player, ped, 1);
+                self.npc.record_los(cped, clear, now);
+                if clear {
+                    self.npc.remember(cped, source);
+                }
+            } else if self.npc.speakers.contains_key(&cped) {
+                self.npc.remember(cped, source);
+            }
         }
     }
 }
 
 fn decode_nearby_peds(host: &dyn RuntimeHost, array: usize, player: Ped) -> Vec<Ped> {
-    if !(MIN_USER_ADDR..MAX_USER_ADDR).contains(&array) || (array & 7) != 0 {
+    if !is_valid_user_ptr(array) || (array & 7) != 0 {
         return Vec::new();
     }
     let count = read_copy::<u64>(host, array.saturating_add(0x10))
@@ -542,20 +552,57 @@ fn fold_entity_id(cped: usize) -> u32 {
 }
 
 impl LiveProbeEngine {
+    fn resolve_head_bone_for_ped(
+        &mut self,
+        host: &dyn RuntimeHost,
+        cped: usize,
+        ped: Option<Ped>,
+    ) -> i32 {
+        let fallback = self
+            .head_bone_idx
+            .unwrap_or(VERIFIED_SKEL_HEAD_BONE_IDX as i32);
+        let model_key = cped
+            .checked_add(0x20)
+            .and_then(|addr| read_ptr(host, addr))
+            .filter(|&p| is_valid_user_ptr(p));
+        let Some(key) = model_key else {
+            return fallback;
+        };
+        if let Some(&cached) = self.npc.head_bone_by_model.get(&key) {
+            return cached;
+        }
+        let Some(ped) = ped else {
+            return fallback;
+        };
+        for hash in [
+            joaat("SKEL_Head"),
+            partial_joaat("SKEL_Head"),
+            joaat("IK_Head"),
+        ] {
+            let idx = natives::get_entity_bone_index_by_name(host, ped, hash);
+            if idx >= 0 {
+                if self.npc.head_bone_by_model.len() >= MAX_HEAD_BONE_CACHE_ENTRIES {
+                    self.npc.head_bone_by_model.clear();
+                }
+                self.npc.head_bone_by_model.insert(key, idx);
+                return idx;
+            }
+        }
+        fallback
+    }
+
     pub(super) fn head_position(
-        &self,
+        &mut self,
         host: &dyn RuntimeHost,
         cped: usize,
         ped: Option<Ped>,
     ) -> Option<ScrVector3> {
-        let bone = self
-            .head_bone_idx
-            .unwrap_or(VERIFIED_SKEL_HEAD_BONE_IDX as i32);
         if let Some(ped) = ped {
             if self.resolve_ped(host, ped) != Some(cped) {
                 return None;
             }
         }
+        let bone = self.resolve_head_bone_for_ped(host, cped, ped);
         if let Some([x, y, z]) = unsafe { self.get_cped_bone_world_pos(host, cped, bone as u32) } {
             return Some(ScrVector3::new(x, y, z));
         }
@@ -569,7 +616,7 @@ impl LiveProbeEngine {
     }
 
     fn project_speaker(
-        &self,
+        &mut self,
         host: &dyn RuntimeHost,
         cped: usize,
         ped: Option<Ped>,
@@ -855,7 +902,7 @@ impl LiveProbeEngine {
         bone_idx: u32,
     ) -> Option<[f32; 3]> {
         let fn_bone_addr = self.anchors.fn_get_bone_world_pos?;
-        if cped < 0x1_0000_0000 || !is_readable(host, cped, 0x10) {
+        if !is_valid_user_ptr(cped) || !is_readable(host, cped, 0x10) {
             return None;
         }
         let vtable = read_ptr(host, cped)?;
@@ -880,7 +927,7 @@ impl LiveProbeEngine {
             return None;
         }
         let skel = host.call_win64(get_skel_addr, &[cped as u64])? as usize;
-        if skel < 0x1_0000_0000 || !is_readable(host, skel + 0x1D4, 4) {
+        if !is_valid_user_ptr(skel) || !is_readable(host, skel + 0x1D4, 4) {
             return None;
         }
         let bone_count = read_copy::<u32>(host, skel + 0x1D4).unwrap_or(0);

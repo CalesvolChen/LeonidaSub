@@ -7,7 +7,8 @@ mod police;
 use crate::anchors::ResolvedAnchors;
 use crate::host::RuntimeHost;
 use crate::memory::{
-    begin_frame, is_readable, read_bytes, read_copy, read_ptr, take_virtual_query_stats,
+    begin_frame, is_readable, is_valid_user_ptr, read_bytes, read_copy, read_ptr,
+    take_virtual_query_stats,
 };
 use crate::natives;
 use crate::types::{Entity, Ped};
@@ -19,8 +20,9 @@ use leonida_core::snapshot::{
 };
 use leonida_core::{joaat, partial_joaat};
 use leonida_db::{PoliceDispatchFsm, SubtitleDatabase};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use std::fs::{File, OpenOptions};
+use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -35,6 +37,13 @@ mod radio_tests;
 const VERIFIED_SKEL_HEAD_BONE_IDX: u32 = 218;
 // Some full-length radio shows run just over two hours.
 const MAX_RADIO_SECONDS: f64 = 3.0 * 60.0 * 60.0;
+const RADIO_CLOCK_STALL_POLLS: u32 = 6;
+const SUBTITLE_BUCKETS: usize = 5;
+const MAX_SUBTITLES_PER_BUCKET: usize = 64;
+const MAX_SUBTITLE_SWISS_GROUPS: usize = 256;
+const SUBTITLE_SWISS_GROUP_BYTES: usize = 0x710;
+const SUBTITLE_SWISS_ENTRY_STRIDE: usize = 0x70;
+const SUBTITLE_CHARS_PER_LINE: usize = 55;
 
 pub struct ProbeLogger {
     start: Instant,
@@ -98,7 +107,7 @@ impl ProbeLogger {
         ptr: usize,
     ) {
         let mut buf = [0; 0x40];
-        if ptr <= 0x1_0000_0000 || !read_bytes(host, ptr, &mut buf) {
+        if !is_valid_user_ptr(ptr) || !read_bytes(host, ptr, &mut buf) {
             return;
         }
         self.hex_dump("slot.p2F8", ptr, &buf);
@@ -154,6 +163,8 @@ pub struct LiveProbeEngine {
     station_name_cache: FxHashMap<u32, String>,
     active_music: Option<(usize, String)>,
     active_radio: Option<(usize, String)>,
+    radio_clock_last_pos: Option<f64>,
+    radio_clock_stalled_polls: u32,
 
     npc: npc::NpcState,
 
@@ -224,6 +235,8 @@ impl LiveProbeEngine {
             station_name_cache,
             active_music: None,
             active_radio: None,
+            radio_clock_last_pos: None,
+            radio_clock_stalled_polls: 0,
             npc: npc::NpcState::default(),
             police_fsm: PoliceDispatchFsm::default(),
             last_wanted_level: 0,
@@ -275,12 +288,7 @@ impl LiveProbeEngine {
         }
         snapshot.native_subtitle_size = cfg.npc.native_subtitle_size;
 
-        let prev_probe = snapshot.probe_status.clone();
-        let prev_lyrics_vis = snapshot.lyrics.visible;
-        let prev_lyrics_idx = snapshot.lyrics.active_index;
-        let prev_lyrics_title = snapshot.lyrics.track_title.clone();
-        let prev_radio_text = snapshot.radio_caption.translated.clone();
-        let prev_police_vis = snapshot.police.visible;
+        let prev_hash = hud_revision_hash(snapshot);
 
         let slow_elapsed = poll_elapsed(&mut self.last_slow_poll, now, force_dump || was_preview);
         let slow_due = slow_elapsed.is_some();
@@ -297,20 +305,26 @@ impl LiveProbeEngine {
             self.last_radio_track = None;
             self.active_music = None;
             self.active_radio = None;
+            self.radio_clock_last_pos = None;
+            self.radio_clock_stalled_polls = 0;
             self.npc.clear();
             self.reset_police();
+            snapshot.native_dialogue_active = false;
+            snapshot.native_dialogue_lines = 0;
             snapshot.lyrics = LyricsPanelState::default();
             snapshot.radio_caption = RadioCaptionState::default();
             snapshot.police = PoliceHudState::default();
             snapshot.probe_status = None;
-            if snapshot.probe_status != prev_probe
-                || prev_police_vis
-                || prev_lyrics_vis
-                || !prev_radio_text.is_empty()
-            {
+            if hud_revision_hash(snapshot) != prev_hash {
                 snapshot.revision = snapshot.revision.wrapping_add(1);
             }
             return;
+        }
+
+        if slow_due {
+            let (active, lines) = self.read_native_dialogue_state(host);
+            snapshot.native_dialogue_active = active;
+            snapshot.native_dialogue_lines = lines;
         }
 
         let health = self.anchors.channel_health();
@@ -431,18 +445,71 @@ impl LiveProbeEngine {
             None
         };
 
-        // Only bump snapshot.revision when main 4K HUD state actually changed;
-        // overhead captions animate independently on hardware 144 Hz DComp visuals.
-        let changed = snapshot.lyrics.visible != prev_lyrics_vis
-            || snapshot.lyrics.active_index != prev_lyrics_idx
-            || snapshot.lyrics.track_title != prev_lyrics_title
-            || snapshot.radio_caption.translated != prev_radio_text
-            || snapshot.police.visible != prev_police_vis
-            || snapshot.probe_status != prev_probe
-            || force_dump;
-        if changed {
+        if hud_revision_hash(snapshot) != prev_hash || force_dump {
             snapshot.revision = snapshot.revision.wrapping_add(1);
         }
+    }
+
+    pub(crate) fn read_native_dialogue_state(&self, host: &dyn RuntimeHost) -> (bool, u8) {
+        let Some(slot) = self.anchors.g_subtitle_manager_slot else {
+            return (false, 0);
+        };
+        let Some(mgr) = read_ptr(host, slot).filter(|&p| is_valid_user_ptr(p)) else {
+            return (false, 0);
+        };
+        let Some(suppressed) = mgr
+            .checked_add(0x9E0)
+            .and_then(|addr| read_copy::<u8>(host, addr))
+        else {
+            return (false, 0);
+        };
+        if suppressed == 1 {
+            return (false, 0);
+        }
+
+        let mut bucket_bytes = [0u8; SUBTITLE_BUCKETS * 16];
+        let Some(buckets_addr) = mgr.checked_add(0x08) else {
+            return (false, 0);
+        };
+        if !read_bytes(host, buckets_addr, &mut bucket_bytes) {
+            return (false, 0);
+        }
+
+        let mut on_screen_count = 0usize;
+        let mut on_screen_ids = Vec::new();
+        let mut id_buf = [0u8; MAX_SUBTITLES_PER_BUCKET * 4];
+        for chunk in bucket_bytes.as_chunks::<16>().0 {
+            let cap = u32::from_le_bytes(chunk[0..4].try_into().unwrap()) as usize;
+            let count = u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as usize;
+            let ptr = usize::from_le_bytes(chunk[8..16].try_into().unwrap());
+            if count > MAX_SUBTITLES_PER_BUCKET || (count > 0 && count > cap) {
+                return (false, 0);
+            }
+            if count == 0 {
+                continue;
+            }
+            on_screen_count += count;
+            if is_valid_user_ptr(ptr) {
+                let bytes = count * 4;
+                if read_bytes(host, ptr, &mut id_buf[..bytes]) {
+                    for word in id_buf[..bytes].as_chunks::<4>().0 {
+                        on_screen_ids.push(u32::from_le_bytes(*word));
+                    }
+                }
+            }
+        }
+        if on_screen_count == 0 {
+            return (false, 0);
+        }
+
+        let fallback = on_screen_count.min(4) as u8;
+        if on_screen_ids.is_empty() {
+            return (true, fallback);
+        }
+        let Some(lines) = read_subtitle_table_lines(host, mgr, &on_screen_ids) else {
+            return (true, fallback);
+        };
+        (true, lines.clamp(1, 4))
     }
 
     fn probe_head_bone_once(&mut self, host: &dyn RuntimeHost, player: Ped) {
@@ -484,7 +551,7 @@ impl LiveProbeEngine {
         if let Some(name) = cache.get(&st_native_hash) {
             return Some(name.clone());
         }
-        if tracklist_ptr > 0x1_0000_0000 && is_readable(host, tracklist_ptr, 0x200) {
+        if is_valid_user_ptr(tracklist_ptr) && is_readable(host, tracklist_ptr, 0x200) {
             let mut buf = [0u8; 0x200];
             if read_bytes(host, tracklist_ptr, &mut buf) {
                 for entry in buf.as_chunks::<0x20>().0 {
@@ -514,11 +581,11 @@ impl LiveProbeEngine {
             return None;
         }
         let clock_mgr_base = read_ptr(host, self.anchors.g_radio_clock_mgr_slot?)?;
-        if clock_mgr_base < 0x1_0000_0000 {
+        if !is_valid_user_ptr(clock_mgr_base) {
             return None;
         }
         let clock_ref = read_ptr(host, sp + 0x78)?;
-        if clock_ref < 0x1_0000_0000 {
+        if !is_valid_user_ptr(clock_ref) {
             return None;
         }
         let clock_id = read_copy::<u16>(host, clock_ref + 0x08)?;
@@ -539,7 +606,11 @@ impl LiveProbeEngine {
         } else {
             0.0
         };
-        Some(((now_sec - start_time) + off).max(0.0))
+        let play_t = (now_sec - start_time) + off;
+        if play_t < -0.05 {
+            return None;
+        }
+        Some(play_t.max(0.0))
     }
 
     fn poll_radio(
@@ -567,7 +638,7 @@ impl LiveProbeEngine {
 
         if let Some(mgr_slot) = self.anchors.g_radio_manager_slot {
             if let Some(mgr) = read_ptr(host, mgr_slot) {
-                if mgr > 0x1_0000_0000 {
+                if is_valid_user_ptr(mgr) {
                     // Resolve player's audRadioAudioEntity* lock-free via 0x4FD4560 (fallback: mgr+0x0F90)
                     let ent = if let Some(fn_ent_addr) = self.anchors.fn_get_player_radio_entity {
                         unsafe { host.call_win64(fn_ent_addr, &[mgr as u64]) }.unwrap_or(0) as usize
@@ -575,7 +646,7 @@ impl LiveProbeEngine {
                         read_ptr(host, mgr + 0x0F90).unwrap_or(0)
                     };
 
-                    if ent > 0x1_0000_0000 && is_readable(host, ent, 0x3E0) {
+                    if is_valid_user_ptr(ent) && is_readable(host, ent, 0x3E0) {
                         // Lock-free engine-on / radio-on gate verified from 0x4FD4560 + 0x4C064C0:
                         // +0x3D7 == 0 when radio is off or vehicle engine hasn't powered the radio;
                         // +0x38C == 0 (OFF) or 3 (retuning).
@@ -584,7 +655,7 @@ impl LiveProbeEngine {
                         let retuning = radio_state == 3;
                         if powered_on && radio_state != 0 && !retuning {
                             let st = read_ptr(host, ent + 0x01C0).unwrap_or(0);
-                            if st > 0x1_0000_0000 {
+                            if is_valid_user_ptr(st) {
                                 station_ptr = st;
                                 radio_audible = true;
                             }
@@ -611,7 +682,7 @@ impl LiveProbeEngine {
                         }
 
                         if let Some(meta) = read_ptr(host, station_ptr + 0x360) {
-                            if meta > 0x1_0000_0000 {
+                            if is_valid_user_ptr(meta) {
                                 st_native_hash = read_copy::<u32>(host, meta + 0x08).unwrap_or(0);
                             }
                         }
@@ -623,7 +694,7 @@ impl LiveProbeEngine {
                             [(0, 0, -1.0, 0.0, 0.0, 0); 4];
                         for (i, diagnostic) in slot_diag.iter_mut().enumerate() {
                             let sp = read_ptr(host, station_ptr + 0x020 + i * 8).unwrap_or(0);
-                            if sp > 0x1_0000_0000 && is_readable(host, sp, 0x360) {
+                            if is_valid_user_ptr(sp) && is_readable(host, sp, 0x360) {
                                 let st_state = read_copy::<u32>(host, sp + 0x94).unwrap_or(0);
                                 let t80 = read_copy::<f64>(host, sp + 0x80).unwrap_or(0.0);
                                 let dur_stream = read_copy::<f64>(host, sp + 0x350).unwrap_or(0.0);
@@ -656,7 +727,7 @@ impl LiveProbeEngine {
                                 } else if st_state == 2 {
                                     score += 50;
                                 }
-                                if stream318 > 0x1_0000_0000 && in_bounds {
+                                if is_valid_user_ptr(stream318) && in_bounds {
                                     score += 100;
                                 }
                                 if dur > 1.0 {
@@ -708,10 +779,10 @@ impl LiveProbeEngine {
         // Ring slots and wave players can survive a track change. Sample both IDs
         // on every radio poll, even after a match based on duration.
         let pointer_at = |base: usize, offset: usize| {
-            if base <= 0x1_0000_0000 {
+            if !is_valid_user_ptr(base) {
                 return None;
             }
-            read_ptr(host, base.checked_add(offset)?).filter(|&p| p > 0x1_0000_0000)
+            read_ptr(host, base.checked_add(offset)?).filter(|&p| is_valid_user_ptr(p))
         };
         let entry = pointer_at(active_slot_ptr, 0x2F8);
         let entry_hash = entry
@@ -724,12 +795,14 @@ impl LiveProbeEngine {
                 .recording(entry_hash)
                 .filter(|_| !db.music.by_game_recording_hash.contains_key(&entry_hash))
         });
+        let raw_dur_ms = (slot_duration * 1000.0).round() as u32;
+        let has_slot_duration = raw_dur_ms > 0;
         if slot_duration == 0.0 {
             if let Some((_, ms, _)) = program {
                 slot_duration = f64::from(ms) / 1000.0;
             }
         }
-        let cur_dur_ms = (slot_duration * 1000.0).round() as u32;
+        let cur_dur_ms = raw_dur_ms;
         let stream_id_raw = pointer_at(active_slot_stream, 0x48)
             .and_then(|p| pointer_at(p, 0xC0))
             .and_then(|p| read_copy::<u32>(host, p.checked_add(4)?))
@@ -741,7 +814,7 @@ impl LiveProbeEngine {
             tracklist: track_meta_ptr,
             slot: active_slot_ptr,
             slot_meta: active_slot_track_meta,
-            duration_ms: cur_dur_ms,
+            duration_ms: raw_dur_ms,
             stream: active_slot_stream,
             entry_hash,
             stream_id: stream_id_raw,
@@ -752,6 +825,8 @@ impl LiveProbeEngine {
             self.db_was_ready = db.is_some();
             self.active_music = None;
             self.active_radio = None;
+            self.radio_clock_last_pos = None;
+            self.radio_clock_stalled_polls = 0;
             self.resolved_station_name = db.and_then(|d| {
                 Self::resolve_official_station_name(
                     host,
@@ -770,7 +845,7 @@ impl LiveProbeEngine {
                 // Reused slots may briefly report a new entry with the old
                 // stream or duration. Wait rather than displaying the old cue.
                 if let Some((idx, ms, tr)) = program {
-                    if cur_dur_ms.abs_diff(ms) <= 100 && !tr.cues.is_empty() {
+                    if has_slot_duration && raw_dur_ms.abs_diff(ms) <= 100 && !tr.cues.is_empty() {
                         if tr.is_station_specific && st_native_hash != 0 {
                             self.station_name_cache
                                 .insert(st_native_hash, tr.station_name.clone());
@@ -893,10 +968,27 @@ impl LiveProbeEngine {
             slot_play_pos as f32
         };
 
+        if !radio_audible || active_slot_state != 2 || slot_clock.is_none() {
+            self.radio_clock_last_pos = None;
+            self.radio_clock_stalled_polls = 0;
+        } else if let Some(pos) = slot_clock {
+            if self
+                .radio_clock_last_pos
+                .is_some_and(|prev| (pos - prev).abs() < 1e-4)
+            {
+                self.radio_clock_stalled_polls = self.radio_clock_stalled_polls.saturating_add(1);
+            } else {
+                self.radio_clock_last_pos = Some(pos);
+                self.radio_clock_stalled_polls = 0;
+            }
+        }
+        let clock_stalled = self.radio_clock_stalled_polls >= RADIO_CLOCK_STALL_POLLS;
+
         // Do not hold the last subtitle at a clamped time after a mapped
         // broadcast ends. Other sources retain the existing one-second grace.
         let slot_playing = active_slot_state == 2
             && slot_clock.is_some()
+            && !clock_stalled
             && (program.is_none() || slot_play_pos < slot_duration)
             && (slot_duration <= 1.0 || slot_play_pos <= slot_duration + 1.0);
 
@@ -944,6 +1036,137 @@ fn poll_elapsed(last: &mut Option<Instant>, now: Instant, force: bool) -> Option
     }
     *last = Some(now);
     Some(elapsed.as_secs_f32())
+}
+
+fn hud_revision_hash(s: &HudSnapshot) -> u64 {
+    let mut h = FxHasher::default();
+    core::mem::discriminant(&s.native_subtitle_size).hash(&mut h);
+    if let NativeSubtitleSize::Custom(v) = s.native_subtitle_size {
+        v.hash(&mut h);
+    }
+    s.native_dialogue_active.hash(&mut h);
+    s.native_dialogue_lines.hash(&mut h);
+    s.lyrics.visible.hash(&mut h);
+    s.lyrics.active_index.hash(&mut h);
+    s.lyrics.track_title.hash(&mut h);
+    s.lyrics.station_name.hash(&mut h);
+    s.lyrics.lines.len().hash(&mut h);
+    s.radio_caption.visible.hash(&mut h);
+    s.radio_caption.station_name.hash(&mut h);
+    s.radio_caption.program_name.hash(&mut h);
+    s.radio_caption.speaker.hash(&mut h);
+    s.radio_caption.source.hash(&mut h);
+    s.radio_caption.translated.hash(&mut h);
+    let p = &s.police;
+    p.visible.hash(&mut h);
+    p.wanted_level.hash(&mut h);
+    core::mem::discriminant(&p.visual_state).hash(&mut h);
+    p.visual_headline.hash(&mut h);
+    p.mobility_text.hash(&mut h);
+    p.location_text.hash(&mut h);
+    p.tracker_text.hash(&mut h);
+    p.threat_tags.hash(&mut h);
+    p.suspects_count_label.hash(&mut h);
+    p.suspects.len().hash(&mut h);
+    p.deployments.len().hash(&mut h);
+    for dep in &p.deployments {
+        dep.unit_label.hash(&mut h);
+        dep.stage_label.hash(&mut h);
+        dep.direction.hash(&mut h);
+        dep.is_urgent.hash(&mut h);
+    }
+    p.major_event.visible.hash(&mut h);
+    p.major_event.title.hash(&mut h);
+    p.major_event.detail.hash(&mut h);
+    p.caption_visible.hash(&mut h);
+    p.caption_source.hash(&mut h);
+    p.caption_translated.hash(&mut h);
+    ((p.card_alpha * 100.0).round() as u16).hash(&mut h);
+    ((p.caption_alpha * 100.0).round() as u16).hash(&mut h);
+    s.probe_status.hash(&mut h);
+    h.finish()
+}
+
+fn read_subtitle_table_lines(
+    host: &dyn RuntimeHost,
+    mgr: usize,
+    on_screen_ids: &[u32],
+) -> Option<u8> {
+    let num_groups = read_copy::<u32>(host, mgr.checked_add(0x58)?)? as usize;
+    if num_groups == 0 || num_groups > MAX_SUBTITLE_SWISS_GROUPS {
+        return None;
+    }
+    let groups_ptr = read_ptr(host, mgr.checked_add(0x60)?)?;
+    if !is_valid_user_ptr(groups_ptr) {
+        return None;
+    }
+
+    let mut total_lines = 0usize;
+    let mut matched = 0usize;
+    let mut ctrl = [0u8; 16];
+    let mut sso = [0u8; 16];
+    let mut heap_buf = [0u8; 512];
+
+    for g in 0..num_groups {
+        let group = groups_ptr.checked_add(g * SUBTITLE_SWISS_GROUP_BYTES)?;
+        if !read_bytes(host, group, &mut ctrl) {
+            return None;
+        }
+        for (k, &tag) in ctrl.iter().enumerate() {
+            if (tag & 0x80) != 0 {
+                continue;
+            }
+            let entry = group + 0x10 + k * SUBTITLE_SWISS_ENTRY_STRIDE;
+            let Some(id) = read_copy::<u32>(host, entry) else {
+                continue;
+            };
+            if !on_screen_ids.contains(&id) {
+                continue;
+            }
+            if !read_bytes(host, entry + 0x20, &mut sso) {
+                continue;
+            }
+            matched += 1;
+            total_lines += estimate_sso_subtitle_lines(host, &sso, &mut heap_buf);
+            if total_lines >= 4 || matched >= on_screen_ids.len() {
+                return Some(total_lines.clamp(1, 4) as u8);
+            }
+        }
+    }
+    (matched > 0).then_some(total_lines.clamp(1, 4) as u8)
+}
+
+fn estimate_sso_subtitle_lines(
+    host: &dyn RuntimeHost,
+    sso: &[u8; 16],
+    heap_buf: &mut [u8],
+) -> usize {
+    if (sso[0x0F] as i8) < 0 {
+        let len = sso[..15].iter().position(|&b| b == 0).unwrap_or(15);
+        return estimate_text_lines(&sso[..len]);
+    }
+    let ptr = usize::from_le_bytes(sso[0..8].try_into().unwrap());
+    let len = u16::from_le_bytes(sso[8..10].try_into().unwrap()) as usize;
+    if len == 0 {
+        return 1;
+    }
+    let capped = len.min(heap_buf.len());
+    if is_valid_user_ptr(ptr) && read_bytes(host, ptr, &mut heap_buf[..capped]) {
+        estimate_text_lines(&heap_buf[..capped])
+    } else {
+        len.div_ceil(SUBTITLE_CHARS_PER_LINE).max(1)
+    }
+}
+
+fn estimate_text_lines(bytes: &[u8]) -> usize {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = 0usize;
+    let normalized = text.replace("~N~", "\n").replace("~n~", "\n");
+    for seg in normalized.split('\n') {
+        let chars = seg.chars().count();
+        lines += chars.div_ceil(SUBTITLE_CHARS_PER_LINE).max(1);
+    }
+    lines.max(1)
 }
 
 pub fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSubtitleSize) {
@@ -1300,5 +1523,86 @@ mod tests {
             poll_elapsed(&mut last, start + Duration::from_millis(60_145), false),
             Some(60.0)
         );
+    }
+
+    #[test]
+    fn native_dialogue_probe_reads_buckets_and_swisstable_lines() {
+        use crate::host::mock::LocalTestHost;
+
+        let host = LocalTestHost::default();
+        let mut mgr = vec![0u8; 0x9F0];
+        let mut ids = [0x1122_3344u32, 0x5566_7788];
+        let mut group = vec![0u8; SUBTITLE_SWISS_GROUP_BYTES];
+        // Initialize all 16 control bytes to 0x80 (empty).
+        group[..16].fill(0x80);
+
+        let slot_val = mgr.as_ptr() as usize;
+        let anchors = ResolvedAnchors {
+            g_subtitle_manager_slot: Some(&slot_val as *const usize as usize),
+            ..Default::default()
+        };
+        let engine = LiveProbeEngine::new(anchors, PathBuf::new());
+
+        // Empty buckets -> inactive.
+        assert_eq!(engine.read_native_dialogue_state(&host), (false, 0));
+
+        // Populate bucket 0 with 1 on-screen ID and inline SSO text.
+        mgr[0x08..0x0C].copy_from_slice(&4u32.to_le_bytes());
+        mgr[0x0C..0x10].copy_from_slice(&1u32.to_le_bytes());
+        mgr[0x10..0x18].copy_from_slice(&(ids.as_ptr() as usize).to_le_bytes());
+        mgr[0x58..0x5C].copy_from_slice(&1u32.to_le_bytes());
+        mgr[0x60..0x68].copy_from_slice(&(group.as_ptr() as usize).to_le_bytes());
+
+        // Slot 0 occupied (ctrl = 0x05), entry at +0x10, id at +0x00, inline SSO at +0x20..+0x30.
+        group[0] = 0x05;
+        let e0 = 0x10;
+        group[e0..e0 + 4].copy_from_slice(&ids[0].to_le_bytes());
+        group[e0 + 0x20..e0 + 0x25].copy_from_slice(b"Hello");
+        group[e0 + 0x2F] = 0x85; // negative i8 => inline SSO
+        assert_eq!(engine.read_native_dialogue_state(&host), (true, 1));
+
+        // Suppressed flag at +0x9E0 == 1 -> inactive.
+        mgr[0x9E0] = 1;
+        assert_eq!(engine.read_native_dialogue_state(&host), (false, 0));
+        mgr[0x9E0] = 0;
+
+        // Second ID with heap SSO containing explicit ~n~ line break -> total 1 + 2 = 3 lines.
+        let heap_text = b"Line one~n~Line two";
+        mgr[0x0C..0x10].copy_from_slice(&2u32.to_le_bytes());
+        group[1] = 0x12;
+        let e1 = 0x10 + SUBTITLE_SWISS_ENTRY_STRIDE;
+        group[e1..e1 + 4].copy_from_slice(&ids[1].to_le_bytes());
+        group[e1 + 0x20..e1 + 0x28].copy_from_slice(&(heap_text.as_ptr() as usize).to_le_bytes());
+        group[e1 + 0x28..e1 + 0x2A].copy_from_slice(&(heap_text.len() as u16).to_le_bytes());
+        group[e1 + 0x2F] = 0x00; // non-negative i8 => heap SSO
+        assert_eq!(engine.read_native_dialogue_state(&host), (true, 3));
+
+        // Unreadable SwissTable falls back to on_screen_count.min(4).
+        mgr[0x60..0x68].copy_from_slice(&0usize.to_le_bytes());
+        assert_eq!(engine.read_native_dialogue_state(&host), (true, 2));
+
+        // Dirty bucket count (> 64) bails cleanly.
+        mgr[0x0C..0x10].copy_from_slice(&99u32.to_le_bytes());
+        assert_eq!(engine.read_native_dialogue_state(&host), (false, 0));
+        std::hint::black_box(&mut ids);
+    }
+
+    #[test]
+    fn hud_revision_hash_detects_radio_source_police_and_native_dialogue_changes() {
+        let mut snap = HudSnapshot::default();
+        let base = hud_revision_hash(&snap);
+
+        snap.radio_caption.source = "Breaking news".into();
+        let h1 = hud_revision_hash(&snap);
+        assert_ne!(h1, base);
+
+        snap.police.location_text = Some("Vice Beach".into());
+        let h2 = hud_revision_hash(&snap);
+        assert_ne!(h2, h1);
+
+        snap.native_dialogue_active = true;
+        snap.native_dialogue_lines = 2;
+        let h3 = hud_revision_hash(&snap);
+        assert_ne!(h3, h2);
     }
 }

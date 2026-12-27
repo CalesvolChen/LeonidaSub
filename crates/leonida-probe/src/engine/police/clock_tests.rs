@@ -815,13 +815,36 @@ fn a_moving_one_shot_takes_over_from_a_stationary_scanner() {
     );
     assert_eq!(r.tick(2, 150, 0.08).caption_source, "First");
     put(&mut r.sounds, STRIDE + 0x114, 70u32.to_le_bytes());
-    assert_eq!(r.tick(2, 150, 0.08).caption_source, "Other");
+    // Single-frame identical elapsed tolerates jitter without preempting the active clip.
+    assert_eq!(r.tick(2, 150, 0.08).caption_source, "First");
     put(&mut r.sounds, STRIDE + 0x114, 140u32.to_le_bytes());
+    // Two consecutive stationary polls hand over to the moving one-shot.
     assert_eq!(r.tick(2, 150, 0.08).caption_source, "Other");
     put(&mut r.sounds, STRIDE + 0x114, DURATION.to_le_bytes());
     assert!(!r.tick(2, 150, 0.08).caption_visible);
     assert_eq!(r.tick(2, 240, 0.08).caption_source, "First");
     std::hint::black_box(entries);
+}
+
+#[test]
+fn concurrent_emitter_release_during_pool_scan_does_not_degrade_to_unavailable() {
+    let mut r = Rig::new();
+    let mut mixer = Mixer::attach(&mut r);
+    mixer.receivers(1, 0);
+    // Simulate header reporting live=2 while only 1 slot has its active flag set
+    // (the second emitter was released concurrently by the audio thread).
+    let car_pool = CAR - 0x80;
+    put(&mut mixer.globals, car_pool + 12, 2u32.to_le_bytes());
+    put(&mut mixer.globals, car_pool + 16, 2u32.to_le_bytes());
+    put(&mut mixer.globals, car_pool + 0x44, 0u32.to_le_bytes());
+
+    let rx = scanner_receiver(
+        &LocalTestHost::default(),
+        &r.engine.anchors,
+        r.ped.as_ptr() as usize,
+    );
+    assert_eq!(rx.receiver, Receiver::Frontend);
+    assert_eq!(rx.car_fe, 1);
 }
 
 #[test]

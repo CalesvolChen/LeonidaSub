@@ -381,6 +381,8 @@ RUNTIME_AOBS = {
     "PAT_SCANNER_VEHICLE_POOL": 0x5BA1AF4,
     "PAT_PED_VEHICLE": 0x587BFF3,
     "PAT_SCANNER_LISTENERS": 0x4EA6020,
+    "PAT_SUBTITLE_MGR_INIT": 0x5B35A40,
+    "PAT_SUBTITLE_MGR_SHUTDOWN": 0x2AABD30,
 }
 
 DIAGNOSTIC_AOBS = [
@@ -394,7 +396,9 @@ DIAGNOSTIC_AOBS = [
 
 def scanner_submix_references(pe: PEBinary) -> dict[int, int]:
     """Return RIP-relative disp32 sites and the scanner indices they address."""
-    text = next(section for section in pe.sections if section.name == ".text")
+    text = next((section for section in pe.sections if section.name == ".text"), None)
+    if text is None:
+        sys.exit("Error: PE image has no .text section.")
     base = text.virtual_address
     data = pe.read_rva(base, text.virtual_size)
     fe, pos = 0xAA3692E, 0xAA36930
@@ -719,7 +723,13 @@ def cmd_verify_all(pe: PEBinary) -> None:
         print(f"[{status}] {name:<54} expected=0x{rva:08X}")
 
     def target(address: int, offset: int = 3, size: int = 7) -> int:
-        return address + size + struct.unpack("<i", pe.read_rva(address + offset, 4))[0]
+        raw = pe.read_rva(address + offset, 4)
+        if len(raw) != 4:
+            sys.exit(
+                f"Error: cannot read 4-byte RIP displacement at RVA 0x{address + offset:X} "
+                f"(read {len(raw)} bytes; verify this is GTA VI 1.0.2.1 game_scarlett_master.exe)."
+            )
+        return address + size + struct.unpack("<i", raw)[0]
 
     scanner = target(RUNTIME_AOBS["PAT_CANCEL_ALL_POLICE_REPORTS_HASH"] - 0x15, 1, 5)
     pool = RUNTIME_AOBS["PAT_SOUND_POOL_BUCKETS"]
@@ -743,6 +753,8 @@ def cmd_verify_all(pe: PEBinary) -> None:
         ("PedComponentIndices", vehicle + 0x1B, 0xABBEED8),
         ("PedComponentPools", vehicle + 0x31, 0xABBEEE8),
         ("ScannerListeners", RUNTIME_AOBS["PAT_SCANNER_LISTENERS"] + 8, 0xAB73C10),
+        ("g_SubtitleManager_slot (init)", RUNTIME_AOBS["PAT_SUBTITLE_MGR_INIT"] + 0x1F, 0xAB7ECA0),
+        ("g_SubtitleManager_slot (shutdown)", RUNTIME_AOBS["PAT_SUBTITLE_MGR_SHUTDOWN"] + 5, 0xAB7ECA0),
     ]
     for label, address, expected in targets:
         resolved = target(address)

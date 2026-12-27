@@ -56,10 +56,8 @@ struct Clip {
 
 impl Clip {
     fn sound(&self) -> Option<(u64, u32)> {
-        if matches!(self.clock, Clock::Local) {
-            return None;
-        }
-        Some((self.handle?, self.id.stream))
+        let handle = self.handle.filter(|&h| h != 0)?;
+        Some((handle, self.id.stream))
     }
 }
 
@@ -115,6 +113,7 @@ struct Playing {
     finishing_pursuit: bool,
     muted_ambient: bool,
     elapsed_sec: Option<f32>,
+    stalled_ticks: u8,
     waiting_sec: Option<f32>,
     remaining_sec: f32,
     lookup: Lookup,
@@ -271,7 +270,7 @@ impl LiveProbeEngine {
             ) {
                 if let Some(wanted_obj) = unsafe { host.call_win64(obj_fn, &[ped as u64]) }
                     .map(|v| v as usize)
-                    .filter(|&ptr| ptr >= 0x1_0000)
+                    .filter(|&ptr| crate::memory::is_valid_user_ptr(ptr))
                 {
                     if let Some(addr) = wanted_obj.checked_add(field_off) {
                         if let Some(level) = read_copy::<u32>(host, addr) {
@@ -280,7 +279,6 @@ impl LiveProbeEngine {
                                 return (level as u8, ped);
                             }
                             if level == 0 {
-                                self.evasion_score_active = false;
                                 wanted_obj_zero = true;
                             }
                         }
@@ -310,7 +308,7 @@ impl LiveProbeEngine {
             }
             self.evasion_score_active = false;
         }
-        if wanted_obj_zero || (direct_zero && !self.evasion_score_active) {
+        if (wanted_obj_zero || direct_zero) && !self.evasion_score_active {
             return (0, ped);
         }
         (self.last_wanted_level as u8, ped)
@@ -529,10 +527,14 @@ impl LiveProbeEngine {
     ) {
         if active != 0 && !clips.iter().any(|clip| clip.id.active == active) {
             if let Some(clip) = self.read_dispatch(host, active, source) {
-                if clip
+                let duplicate = clip
                     .sound()
                     .is_some_and(|sound| clips.iter().any(|prior| prior.sound() == Some(sound)))
-                {
+                    || (clip.handle.is_none()
+                        && clips.iter().any(|prior| {
+                            prior.id.player == clip.id.player && prior.id.stream == clip.id.stream
+                        }));
+                if duplicate {
                     return;
                 }
                 clips.push(clip);
@@ -550,28 +552,35 @@ impl LiveProbeEngine {
         let [stride, capacity, used] = read_copy::<[u32; 3]>(host, pool + 8)?;
         let flags = read_ptr(host, pool + 0x28)?;
         let mask = read_copy::<u32>(host, pool + 0x30)?;
+        let cap = capacity as usize;
         if stride != 0x2C0
             || used == 0
             || used > capacity
             || mask == 0
-            || !is_readable(host, flags, capacity as usize * 4)
-            || !is_readable(host, data, capacity as usize * stride as usize)
+            || !is_readable(host, flags, cap.checked_mul(4)?)
+            || !is_readable(host, data, cap.checked_mul(stride as usize)?)
         {
             return None;
         }
         let mut remaining = used;
-        for i in 0..capacity as usize {
-            let flag = read_copy::<u32>(host, flags + i * 4)?;
-            if flag & mask != mask {
-                continue;
+        let mut batch = [0u8; 256];
+        for first in (0..cap).step_by(batch.len() / 4) {
+            let bytes = ((cap - first) * 4).min(batch.len());
+            if !super::read_bytes(host, flags.checked_add(first * 4)?, &mut batch[..bytes]) {
+                return None;
             }
-            let active = data + i * stride as usize;
-            if read_ptr(host, active + 0x1A8)? == scanner_owner {
-                self.add_clip(host, clips, active, Source::SpeechPool);
-            }
-            remaining -= 1;
-            if remaining == 0 {
-                break;
+            for (n, word) in batch[..bytes].as_chunks::<4>().0.iter().enumerate() {
+                if u32::from_le_bytes(*word) & mask != mask {
+                    continue;
+                }
+                let active = data + (first + n) * stride as usize;
+                if read_ptr(host, active + 0x1A8)? == scanner_owner {
+                    self.add_clip(host, clips, active, Source::SpeechPool);
+                }
+                remaining = remaining.saturating_sub(1);
+                if remaining == 0 {
+                    return Some(());
+                }
             }
         }
         Some(())
@@ -827,7 +836,12 @@ impl LiveProbeEngine {
                     self.police_fsm.apply_annotation(&report, None, None, 0.0);
                 }
             }
-            let stopped = loaded && last == Some(elapsed) && !resuming;
+            if loaded && last == Some(elapsed) && !resuming {
+                playing.stalled_ticks = playing.stalled_ticks.saturating_add(1);
+            } else {
+                playing.stalled_ticks = 0;
+            }
+            let stopped = loaded && !resuming && playing.stalled_ticks >= 2;
             if stopped && *selected != Some(clip.id) {
                 continue;
             }
