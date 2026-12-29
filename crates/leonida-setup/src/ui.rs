@@ -1,6 +1,6 @@
 use crate::discovery;
 use anyhow::Result;
-use leonida_core::i18n::{Locale, Message};
+use leonida_core::i18n::{system_locale, Locale, Message};
 use std::path::PathBuf;
 
 pub fn ui_locale() -> Locale {
@@ -15,56 +15,8 @@ pub fn ui_locale() -> Locale {
                 return Locale::resolve(trimmed, "en");
             }
         }
-        detect_system_locale()
+        system_locale()
     })
-}
-
-#[cfg(windows)]
-fn detect_system_locale() -> Locale {
-    use windows::Win32::Globalization::GetUserDefaultUILanguage;
-    let lang_id = unsafe { GetUserDefaultUILanguage() };
-    let primary = lang_id & 0x03ff;
-    let sub = (lang_id >> 10) & 0x3f;
-    match primary {
-        0x04 => match sub {
-            0x01 | 0x03 | 0x05 => Locale::ZhHant,
-            _ => Locale::ZhHans,
-        },
-        0x11 => Locale::Ja,
-        0x12 => Locale::Ko,
-        0x19 => Locale::Ru,
-        0x0c => Locale::Fr,
-        0x07 => Locale::De,
-        0x10 => Locale::It,
-        0x15 => Locale::Pl,
-        0x16 => Locale::PtBr,
-        0x0a => {
-            if sub == 0x01 || sub == 0x03 {
-                Locale::Es
-            } else {
-                Locale::Es419
-            }
-        }
-        0x1e => Locale::Th,
-        0x1f => Locale::Tr,
-        _ => Locale::En,
-    }
-}
-
-#[cfg(not(windows))]
-fn detect_system_locale() -> Locale {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(var) {
-            let clean = val.split('.').next().unwrap_or("").trim();
-            if !clean.is_empty()
-                && !clean.eq_ignore_ascii_case("C")
-                && !clean.eq_ignore_ascii_case("POSIX")
-            {
-                return Locale::resolve(clean, "en");
-            }
-        }
-    }
-    Locale::En
 }
 
 fn zh() -> bool {
