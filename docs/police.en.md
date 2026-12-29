@@ -53,7 +53,7 @@ Press **Pause** on foot, inside a vehicle and away from police vehicles. Compare
 - By default, a clock replaces the colored indicator 30 seconds after a sighting. New clothing or vehicle details cannot light up an older sighting again. A unit report switches to a clock after 20 seconds. Event banners have their own 6.5-second timer (`major_event_duration_sec`).
 - Set `keep_intel_until_clear = false` to remove individual facts after 45 seconds (`fact_expire_sec`), close the board after 30 seconds without new reports (`status_idle_timeout_sec`) and remove unit reports after 20 seconds (`deployment_duration_sec`). When reports are retained, the shorter of the first two timers controls the sighting highlight. The third controls unit highlights.
 - The board clears as soon as you lose your wanted level. The zero-star trigger applies to the rest of the current call. Queued calls can start during a new pursuit. A silent call that started earlier and still has no receiver stays hidden.
-- `show_caption`, `show_status_card` and `show_major_event_banner` control captions, the board and event banners separately. Set `display = "off"` to disable the entire police channel.
+- `show_caption`, `show_status_card` and `show_major_event_banner` control captions, the board and event banners separately. Turning off both `show_status_card` and `show_major_event_banner` keeps only dispatch captions visible. Adjust board placement with `card_offset_x` / `card_offset_y` or by dragging its frame in **End** layout preview. Set `display = "off"` to disable the entire police channel.
 
 ## Matching a recording
 

@@ -15,8 +15,8 @@ use visual_slots::*;
 use crate::hdr::{detect_display_color_info, DisplayColorInfo};
 use crate::layout;
 use crate::lyrics::{
-    contrast_veil_should_feather_right, draw_contrast_veil, draw_lyrics_header, header_visible,
-    panel_visible, select_lyric_lines, LyricMeasureInput, LyricsWindow,
+    contrast_veil_feathers, draw_contrast_veil, draw_lyrics_header, header_visible,
+    lyrics_text_align, panel_visible, select_lyric_lines, LyricMeasureInput, LyricsWindow,
     LYRICS_FAST_SCROLL_DURATION_SEC, LYRICS_OPACITY_DURATION_SEC, LYRICS_SCROLL_DURATION_SEC,
 };
 use crate::overhead::{
@@ -25,11 +25,11 @@ use crate::overhead::{
 };
 use crate::police::{draw_tactical_board, PoliceView};
 use crate::radio::Broadcasts;
-use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
+use crate::text::{has_cjk, outline_color, TextEngine};
 use anyhow::{Context, Result};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
 use leonida_core::i18n::Locale;
-use leonida_core::placement::{LyricsViewport, MAX_LYRICS_LINE_SURFACE_W};
+use leonida_core::placement::{LyricsAlign, LyricsViewport, MAX_LYRICS_LINE_SURFACE_W};
 use leonida_core::snapshot::HudSnapshot;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -931,6 +931,7 @@ impl DCompRenderer {
             veil_right,
             veil_top,
             veil_bottom,
+            align,
         } = LyricsViewport::new(
             w,
             h,
@@ -939,7 +940,8 @@ impl DCompRenderer {
             header,
             !window.lines.is_empty(),
         );
-        let feather_right = contrast_veil_should_feather_right(veil_right, w);
+        let (feather_left, feather_right) = contrast_veil_feathers(veil_left, veil_right, w);
+        let text_align = lyrics_text_align(align);
 
         let LyricsHashes {
             track: track_hash,
@@ -953,6 +955,8 @@ impl DCompRenderer {
             (self.width, self.height),
             self.display_info.white_scale,
             panel_alpha,
+            align,
+            feather_left,
             feather_right,
         );
 
@@ -993,7 +997,7 @@ impl DCompRenderer {
             }
         }
 
-        // 1. Update chrome surface (soft right-anchored veil + song title/artist/divider) only when track/size changes
+        // 1. Update chrome surface (soft contrast veil + song title/artist/divider) only when track/size changes
         let chrome_w = ((veil_right - veil_left).ceil() as u32).clamp(1, 2048);
         let chrome_h = ((veil_bottom - veil_top).ceil() as u32).clamp(1, 2048);
 
@@ -1073,6 +1077,8 @@ impl DCompRenderer {
                     bottom: chrome_h as f32,
                 },
                 cfg.music.background_opacity,
+                align,
+                feather_left,
                 feather_right,
             );
             if header {
@@ -1089,6 +1095,7 @@ impl DCompRenderer {
                     panel_w,
                     hud_scale,
                     1.0,
+                    align,
                 );
             }
 
@@ -1176,7 +1183,7 @@ impl DCompRenderer {
                     TextEngine::weight_normal()
                 },
                 false,
-                TextAlign::Right,
+                text_align,
                 true,
                 false,
                 sub_bcp47,
@@ -1198,7 +1205,7 @@ impl DCompRenderer {
                     secondary_font_px,
                     TextEngine::weight_normal(),
                     !s_cjk,
-                    TextAlign::Right,
+                    text_align,
                     true,
                     false,
                     sub_bcp47,
@@ -1225,6 +1232,7 @@ impl DCompRenderer {
             let cache_key = LyricsLineCacheKey {
                 outline: cfg.render.outline,
                 sub_locale,
+                align,
                 track_hash,
                 line_index: line.index,
                 text_hash: th.finish(),
@@ -1296,6 +1304,7 @@ impl DCompRenderer {
                 previous.panel_w_bits != item.cache_key.panel_w_bits
                     || previous.hud_scale_bits != item.cache_key.hud_scale_bits
                     || previous.font_scale_bits != item.cache_key.font_scale_bits
+                    || previous.align != item.cache_key.align
             });
             let needs_redraw = slot.cache_key != Some(item.cache_key)
                 || slot.surface.is_none()
@@ -1361,8 +1370,11 @@ impl DCompRenderer {
                         }
                     };
 
-                    // Right-align text inside the surface so scale pivot stays anchored on right edge
-                    let draw_x = (slot.surface_w as f32 - pad_x - text_w).max(0.0);
+                    let draw_x = match align {
+                        LyricsAlign::Right => (slot.surface_w as f32 - pad_x - text_w).max(0.0),
+                        LyricsAlign::Left => pad_x,
+                        LyricsAlign::Center => ((slot.surface_w as f32 - text_w) * 0.5).max(0.0),
+                    };
                     let draw_y = pad_y;
                     let fg_hex = if item.is_active { 0xFAFAFA } else { 0xE5E5E5 };
 
@@ -1447,9 +1459,18 @@ impl DCompRenderer {
                 }
             }
 
-            let target_x = (panel_w + pad_x * 2.0) - slot.surface_w as f32;
+            let (target_x, pivot_x) = match align {
+                LyricsAlign::Right => (
+                    (panel_w + pad_x * 2.0) - slot.surface_w as f32,
+                    slot.surface_w as f32 - pad_x,
+                ),
+                LyricsAlign::Left => (0.0, pad_x),
+                LyricsAlign::Center => (
+                    (panel_w + pad_x * 2.0 - slot.surface_w as f32) * 0.5,
+                    slot.surface_w as f32 * 0.5,
+                ),
+            };
             let target_y = p_line.top - pad_y;
-            let pivot_x = slot.surface_w as f32 - pad_x;
             let pivot_y = pad_y + item.total_h * 0.5;
             let is_new = !slot.has_state || slot.bound_key != Some((track_hash, p_line.index));
 
@@ -1817,6 +1838,7 @@ pub(crate) fn draw_lyrics_inline(
         veil_right,
         veil_top,
         veil_bottom,
+        align,
         ..
     } = LyricsViewport::new(
         width,
@@ -1826,6 +1848,8 @@ pub(crate) fn draw_lyrics_inline(
         header,
         !window.lines.is_empty(),
     );
+    let (feather_left, feather_right) = contrast_veil_feathers(veil_left, veil_right, width);
+    let text_align = lyrics_text_align(align);
 
     let _ = draw_contrast_veil(
         ctx,
@@ -1837,7 +1861,9 @@ pub(crate) fn draw_lyrics_inline(
             bottom: veil_bottom,
         },
         panel_alpha * cfg.music.background_opacity,
-        contrast_veil_should_feather_right(veil_right, width),
+        align,
+        feather_left,
+        feather_right,
     );
     if header {
         let _ = draw_lyrics_header(
@@ -1851,6 +1877,7 @@ pub(crate) fn draw_lyrics_inline(
             panel_w,
             hud_scale,
             panel_alpha,
+            align,
         );
     }
 
@@ -1903,7 +1930,7 @@ pub(crate) fn draw_lyrics_inline(
                 TextEngine::weight_normal()
             },
             false,
-            TextAlign::Right,
+            text_align,
             true,
             false,
             sub_bcp47,
@@ -1923,7 +1950,7 @@ pub(crate) fn draw_lyrics_inline(
                 secondary_font_px,
                 TextEngine::weight_normal(),
                 !s_cjk,
-                TextAlign::Right,
+                text_align,
                 true,
                 false,
                 sub_bcp47,
@@ -1970,8 +1997,11 @@ pub(crate) fn draw_lyrics_inline(
         );
     }
 
-    let draw_x = panel_x + panel_w - text_w;
-    let pivot_x = panel_x + panel_w;
+    let (draw_x, pivot_x) = match align {
+        LyricsAlign::Right => (panel_x + panel_w - text_w, panel_x + panel_w),
+        LyricsAlign::Left => (panel_x, panel_x),
+        LyricsAlign::Center => (panel_x + (panel_w - text_w) * 0.5, panel_x + panel_w * 0.5),
+    };
     for (p_line, item) in placed.iter().zip(prepared.iter()) {
         let line_alpha = (p_line.target_opacity * panel_alpha).clamp(0.0, 1.0);
         if line_alpha <= 0.01 {
@@ -2235,7 +2265,7 @@ pub fn draw_hud_layers(
     let board = draw_tactical_board(ctx, text, display, &view, width, height, ui_scale, elapsed);
     if let Some((x, y)) = snap.layout_cursor {
         let scale = layout::scale(width, height);
-        for bounds in layout::regions(snap, cfg, width, height, view.layers().2)
+        for bounds in layout::regions(snap, cfg, width, height, &view)
             .into_iter()
             .flatten()
         {
@@ -2370,6 +2400,8 @@ mod tests {
                 header_visible(panel, &cfg.music),
                 !window.lines.is_empty(),
             );
+            let (feather_left, feather_right) =
+                contrast_veil_feathers(vp.veil_left, vp.veil_right, width as f32);
             LyricsHashes::new(
                 panel,
                 &window,
@@ -2377,7 +2409,9 @@ mod tests {
                 (width, 1080),
                 1.0,
                 1.0,
-                contrast_veil_should_feather_right(vp.veil_right, width as f32),
+                vp.align,
+                feather_left,
+                feather_right,
             )
         };
         let mut cfg = LeonidaConfig::default();
@@ -2395,22 +2429,34 @@ mod tests {
         cfg.music.max_visible_lines = 9;
         let count = key(&panel, &cfg, 1920);
         assert_ne!(singing.state, count.state);
-        assert_eq!(singing.chrome, count.chrome);
-        cfg.music.offset_x = -0.4;
+        assert_ne!(singing.chrome, count.chrome);
+        assert_eq!(singing.track, count.track);
         cfg.music.offset_y = 0.1;
-        let dragged = key(&panel, &cfg, 1920);
-        assert_ne!(count.offset, dragged.offset);
-        assert_eq!(count.state, dragged.state);
-        assert_eq!(count.chrome, dragged.chrome);
-        assert_eq!(count.track, dragged.track);
+        let dragged_y = key(&panel, &cfg, 1920);
+        assert_ne!(count.offset, dragged_y.offset);
+        assert_eq!(count.state, dragged_y.state);
+        assert_eq!(count.chrome, dragged_y.chrome);
+        assert_eq!(count.track, dragged_y.track);
+        cfg.music.offset_x = -0.4;
+        let dragged_center = key(&panel, &cfg, 1920);
+        assert_ne!(dragged_y.offset, dragged_center.offset);
+        assert_ne!(dragged_y.chrome, dragged_center.chrome);
+        assert_ne!(dragged_y.state, dragged_center.state);
+        assert_eq!(dragged_y.track, dragged_center.track);
         cfg.music.font_scale = 1.5;
         let enlarged = key(&panel, &cfg, 1920);
-        assert_ne!(dragged.state, enlarged.state);
-        assert_eq!(dragged.chrome, enlarged.chrome);
+        assert_ne!(dragged_center.state, enlarged.state);
+        assert_ne!(dragged_center.chrome, enlarged.chrome);
+        assert_eq!(dragged_center.track, enlarged.track);
+        cfg.music.display = ChannelDisplayMode::TargetOnly;
+        let display_changed = key(&panel, &cfg, 1920);
+        assert_ne!(enlarged.state, display_changed.state);
+        assert_ne!(enlarged.chrome, display_changed.chrome);
+        assert_eq!(enlarged.track, display_changed.track);
         cfg.music.background_opacity = 0.0;
         let transparent = key(&panel, &cfg, 1920);
-        assert_ne!(enlarged.chrome, transparent.chrome);
-        assert_eq!(enlarged.track, transparent.track);
+        assert_ne!(display_changed.chrome, transparent.chrome);
+        assert_eq!(display_changed.track, transparent.track);
         cfg.music.right_margin_px += 1.0;
         let moved = key(&panel, &cfg, 1920);
         cfg.music.width_px += 0.1;

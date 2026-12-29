@@ -5,6 +5,7 @@ use crate::overhead::OverheadLayout;
 use anyhow::{Context, Result};
 use leonida_core::config::LeonidaConfig;
 use leonida_core::i18n::Locale;
+use leonida_core::placement::LyricsAlign;
 use leonida_core::snapshot::LyricsPanelState;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -63,6 +64,7 @@ pub(super) struct LyricsHashes {
 }
 
 impl LyricsHashes {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         panel: &LyricsPanelState,
         window: &LyricsWindow<'_>,
@@ -70,6 +72,8 @@ impl LyricsHashes {
         size: (u32, u32),
         white_scale: f32,
         alpha: f32,
+        align: LyricsAlign,
+        feather_left: bool,
         feather_right: bool,
     ) -> Self {
         let mut hash = DefaultHasher::new();
@@ -88,14 +92,15 @@ impl LyricsHashes {
         cfg.music.show_header_card.hash(&mut hash);
         window.lines.is_empty().hash(&mut hash);
         cfg.music.background_opacity.to_bits().hash(&mut hash);
+        align.hash(&mut hash);
+        feather_left.hash(&mut hash);
         feather_right.hash(&mut hash);
+        cfg.music.max_visible_lines.hash(&mut hash);
+        cfg.music.font_scale.to_bits().hash(&mut hash);
+        (cfg.music.display as u8).hash(&mut hash);
         let chrome = hash.finish();
 
         Locale::resolve(&cfg.general.language, "en").hash(&mut hash);
-        cfg.music.font_scale.to_bits().hash(&mut hash);
-
-        cfg.music.max_visible_lines.hash(&mut hash);
-        (cfg.music.display as u8).hash(&mut hash);
         alpha.to_bits().hash(&mut hash);
         window.anchor.hash(&mut hash);
         window.active.hash(&mut hash);
@@ -117,6 +122,7 @@ impl LyricsHashes {
 pub(super) struct LyricsLineCacheKey {
     pub(super) outline: bool,
     pub(super) sub_locale: Locale,
+    pub(super) align: LyricsAlign,
     pub(super) track_hash: u64,
     pub(super) line_index: usize,
     pub(super) text_hash: u64,

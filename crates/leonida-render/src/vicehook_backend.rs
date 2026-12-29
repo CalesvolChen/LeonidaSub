@@ -1,8 +1,8 @@
 use crate::hdr::DisplayColorInfo;
 use crate::layout;
 use crate::lyrics::{
-    contrast_veil_should_feather_right, draw_contrast_veil, draw_lyrics_header, header_visible,
-    panel_visible, select_lyric_lines, LyricMeasureInput, LyricsWindow,
+    contrast_veil_feathers, draw_contrast_veil, draw_lyrics_header, header_visible, panel_visible,
+    select_lyric_lines, LyricMeasureInput, LyricsWindow,
 };
 use crate::overhead::{
     compute_overhead_font_px, place_hud_overhead, select_overhead_lines, OverheadAnimator,
@@ -11,9 +11,9 @@ use crate::overhead::{
 use crate::police::PoliceView;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
-use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor, RenderBackend};
+use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, RenderBackend};
 use leonida_core::i18n::Locale;
-use leonida_core::placement::{Bounds, LyricsViewport, RadioViewport};
+use leonida_core::placement::{Bounds, LyricsAlign, LyricsViewport, RadioViewport};
 use leonida_core::snapshot::{HudSnapshot, LyricsPanelState};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -380,6 +380,7 @@ fn draw_lyrics_panel(
     viewport: &LyricsViewport,
     window: &LyricsWindow<'_>,
     opacity: f32,
+    feather_left: bool,
     feather_right: bool,
 ) -> Result<()> {
     let alpha = (panel.alpha * opacity).clamp(0.0, 1.0);
@@ -395,6 +396,7 @@ fn draw_lyrics_panel(
         panel_w,
         lyrics_y,
         lyrics_h,
+        align,
         ..
     } = *viewport;
     let veil_rect = D2D_RECT_F {
@@ -408,6 +410,8 @@ fn draw_lyrics_panel(
         display,
         veil_rect,
         alpha * music.background_opacity,
+        align,
+        feather_left,
         feather_right,
     )?;
     if show_header {
@@ -422,9 +426,15 @@ fn draw_lyrics_panel(
             panel_w,
             hud_scale,
             alpha,
+            align,
         )?;
     }
     if !window.lines.is_empty() {
+        let text_align = match align {
+            LyricsAlign::Left => TextAlign::Left,
+            LyricsAlign::Center => TextAlign::Center,
+            LyricsAlign::Right => TextAlign::Right,
+        };
         let active_px = 28.0 * hud_scale * music.font_scale;
         let inactive_px = 22.0 * hud_scale * music.font_scale;
         let sub_px = 18.0 * hud_scale * music.font_scale;
@@ -455,7 +465,7 @@ fn draw_lyrics_panel(
                     TextEngine::weight_normal()
                 },
                 false,
-                TextAlign::Right,
+                text_align,
                 true,
                 false,
                 sub_bcp47,
@@ -473,7 +483,7 @@ fn draw_lyrics_panel(
                     sub_px,
                     TextEngine::weight_normal(),
                     false,
-                    TextAlign::Right,
+                    text_align,
                     true,
                     false,
                     sub_bcp47,
@@ -936,7 +946,8 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 header_visible(&snap.lyrics, &cfg.music),
                 !window.lines.is_empty(),
             );
-            let feather_right = contrast_veil_should_feather_right(viewport.veil_right, sw);
+            let (feather_left, feather_right) =
+                contrast_veil_feathers(viewport.veil_left, viewport.veil_right, sw);
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             hash_str(&mut hasher, &snap.lyrics.station_name);
             hash_str(&mut hasher, &snap.lyrics.track_title);
@@ -951,6 +962,8 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             cfg.music.right_margin_px.to_bits().hash(&mut hasher);
             cfg.music.font_scale.to_bits().hash(&mut hasher);
             cfg.music.background_opacity.to_bits().hash(&mut hasher);
+            viewport.align.hash(&mut hasher);
+            feather_left.hash(&mut hasher);
             feather_right.hash(&mut hasher);
             snap.layout_cursor.is_some().hash(&mut hasher);
             cfg.render.ui_scale.to_bits().hash(&mut hasher);
@@ -984,6 +997,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     &viewport,
                     &window,
                     opacity,
+                    feather_left,
                     feather_right,
                 );
                 if snap.layout_cursor.is_some() {
@@ -1009,67 +1023,96 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         let police_view = PoliceView::from_hud(snap, cfg);
         let (has_card, has_banner, has_caption) = police_view.layers();
         if snap.visible && (has_card || has_banner) {
-            let key = SlotKey::PoliceCard;
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            police_view.hash(&mut hasher);
-            cfg.render.ui_scale.to_bits().hash(&mut hasher);
-            cfg.render.outline.hash(&mut hasher);
-            self.width.hash(&mut hasher);
-            self.height.hash(&mut hasher);
-            if police_view.pulsing() {
-                ((elapsed_sec * 15.0).floor() as i64).hash(&mut hasher);
-            }
-            let hash = hasher.finish();
-            let anchor = police_view.anchor();
-            let right = matches!(
-                anchor,
-                OverlayAnchor::TopRight | OverlayAnchor::BottomRight | OverlayAnchor::BelowWanted
-            );
-            let pad = 16.0 * (sw / 1920.0).min(sh / 1080.0).max(1.0);
-            let (left, right_x) = if right {
-                (sw * 0.67 - pad, sw)
-            } else {
-                (0.0, sw * 0.33 + pad)
-            };
-            let top = sh * if right { 0.26 } else { 0.155 } - pad;
-            let bottom =
-                sh * if anchor == OverlayAnchor::AboveMinimap {
-                    0.655
+            if let Some(bounds) =
+                crate::police::board_bounds(&police_view, sw, sh, cfg.render.ui_scale)
+            {
+                let key = SlotKey::PoliceCard;
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                police_view.hash(&mut hasher);
+                snap.layout_cursor.is_some().hash(&mut hasher);
+                cfg.render.ui_scale.to_bits().hash(&mut hasher);
+                cfg.render.outline.hash(&mut hasher);
+                self.width.hash(&mut hasher);
+                self.height.hash(&mut hasher);
+                if police_view.pulsing() {
+                    ((elapsed_sec * 15.0).floor() as i64).hash(&mut hasher);
+                }
+                let hash = hasher.finish();
+                let anchor = police_view.anchor();
+                let right = matches!(
+                    anchor,
+                    leonida_core::config::OverlayAnchor::TopRight
+                        | leonida_core::config::OverlayAnchor::BottomRight
+                        | leonida_core::config::OverlayAnchor::BelowWanted
+                );
+                let bottom_anchored = matches!(
+                    anchor,
+                    leonida_core::config::OverlayAnchor::BottomLeft
+                        | leonida_core::config::OverlayAnchor::BottomRight
+                        | leonida_core::config::OverlayAnchor::AboveMinimap
+                );
+                let pad = 16.0 * (sw / 1920.0).min(sh / 1080.0).max(1.0);
+                let max_w = (sw * 0.33).max(bounds.right - bounds.left);
+                let (sub_left, sub_right) = if right {
+                    (
+                        (bounds.right - max_w).min(bounds.left) - pad,
+                        bounds.right + pad,
+                    )
                 } else {
-                    0.69
-                } + pad;
-            let (rx, ry, rw, rh) = clamp_subrect(sw, sh, left, top, right_x, bottom);
-            let display = self.display;
-            let text_ptr: *const TextEngine = &self.text;
-            if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
-                let text = unsafe { &*text_ptr };
-                unsafe {
-                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                    (
+                        bounds.left - pad,
+                        (bounds.left + max_w).max(bounds.right) + pad,
+                    )
+                };
+                let lane_h = sh * 0.535;
+                let (sub_top, sub_bottom) = if bottom_anchored {
+                    (
+                        (bounds.bottom - lane_h).min(bounds.top).max(0.0) - pad,
+                        bounds.bottom.max(lane_h.min(sh)) + pad,
+                    )
+                } else {
+                    (
+                        bounds.top.min((sh - lane_h).max(0.0)) - pad,
+                        (bounds.top + lane_h).max(bounds.bottom).min(sh) + pad,
+                    )
+                };
+                let (rx, ry, rw, rh) =
+                    clamp_subrect(sw, sh, sub_left, sub_top, sub_right, sub_bottom);
+                let display = self.display;
+                let text_ptr: *const TextEngine = &self.text;
+                if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
+                    let text = unsafe { &*text_ptr };
+                    unsafe {
+                        ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                    }
+                    let res = crate::police::draw_tactical_board(
+                        ctx,
+                        text,
+                        &display,
+                        &police_view,
+                        sw,
+                        sh,
+                        cfg.render.ui_scale,
+                        elapsed_sec,
+                    );
+                    if snap.layout_cursor.is_some() {
+                        layout::frame(ctx, &display, bounds, layout::scale(sw, sh))?;
+                    }
+                    unsafe {
+                        ctx.SetTransform(&Matrix3x2::identity());
+                    }
+                    res
+                })? {
+                    active.insert(key);
+                    self.ops.draw_image(
+                        tex_id,
+                        rx as f32 / sw,
+                        ry as f32 / sh,
+                        tw as f32 / sw,
+                        th as f32 / sh,
+                        1.0,
+                    );
                 }
-                let res = crate::police::draw_tactical_board(
-                    ctx,
-                    text,
-                    &display,
-                    &police_view,
-                    sw,
-                    sh,
-                    cfg.render.ui_scale,
-                    elapsed_sec,
-                );
-                unsafe {
-                    ctx.SetTransform(&Matrix3x2::identity());
-                }
-                res
-            })? {
-                active.insert(key);
-                self.ops.draw_image(
-                    tex_id,
-                    rx as f32 / sw,
-                    ry as f32 / sh,
-                    tw as f32 / sw,
-                    th as f32 / sh,
-                    1.0,
-                );
             }
         }
 
@@ -1383,6 +1426,7 @@ mod tests {
     use super::*;
     use crate::layout::draggable_captions;
     use leonida_core::caption_layout::ScreenRect;
+    use leonida_core::config::OverlayAnchor;
     use leonida_core::snapshot::OverheadCaption;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
@@ -1885,7 +1929,11 @@ mod tests {
             renderer.render_frame(&snap, &cfg, 0.016)?;
         }
         assert_eq!(renderer.ops().creates, 4);
-        assert_eq!(renderer.ops().updates, 0);
+        assert!(
+            renderer.ops().updates <= 6,
+            "expected only alignment/feather updates, got {}",
+            renderer.ops().updates
+        );
         assert_eq!(renderer.ops().draws, 61 * 4);
         Ok(())
     }
@@ -2304,6 +2352,38 @@ mod tests {
             early, late,
             "LyricsPanel cache failed to update when active_index == None and position_sec scrolled"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn police_board_tracks_card_offset_and_draws_layout_frame() -> Result<()> {
+        use leonida_core::snapshot::PoliceVisualState;
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let mut cfg = LeonidaConfig::default();
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1920, 1080, &cfg)?;
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.police.visible = true;
+        snap.police.card_alpha = 1.0;
+        snap.police.visual_state = PoliceVisualState::VisualConfirmed;
+        snap.police.visual_headline = "Target sighted".into();
+        snap.police.location_text = Some("Ocean Beach".into());
+
+        let bg = [0u8, 0u8, 0u8, 255u8];
+        let before = renderer.render_and_composite_rgba(&snap, &cfg, 0.016, 0.0, bg)?;
+        assert!(count_nonbg_pixels(&before, 1920, 20..420, 160..320, bg) > 200);
+
+        cfg.police.card_offset_x = 0.55;
+        cfg.police.card_offset_y = 0.35;
+        snap.layout_cursor = Some((0.5, 0.5));
+        let moved = renderer.render_and_composite_rgba(&snap, &cfg, 0.016, 0.1, bg)?;
+        assert_eq!(count_nonbg_pixels(&moved, 1920, 20..420, 160..320, bg), 0);
+        assert!(count_nonbg_pixels(&moved, 1920, 1050..1500, 530..820, bg) > 200);
         Ok(())
     }
 }

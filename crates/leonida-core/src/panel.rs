@@ -61,6 +61,8 @@ enum Item {
     CaptionX,
     CaptionY,
     CaptionWidth,
+    BoardX,
+    BoardY,
     Restore(Layout),
 }
 
@@ -85,7 +87,16 @@ const TABS: [M; 6] = [
 const PAGES: [&[Item]; TABS.len()] = [
     &[Enabled, Interface, Language, Music, Radio, Npc, Police],
     &[
-        Font, FollowSize, Scale, NpcScale, Outline, Opacity, Lines, SongInfo,
+        Font,
+        FollowSize,
+        Scale,
+        NpcScale,
+        Outline,
+        Opacity,
+        Lines,
+        SongInfo,
+        MusicFont,
+        MusicBackground,
     ],
     &[
         Caption,
@@ -134,9 +145,9 @@ const PAGES: [&[Item]; TABS.len()] = [
         MusicX,
         MusicY,
         MusicWidth,
-        MusicFont,
-        MusicBackground,
         Restore(Layout::Music),
+        BoardX,
+        BoardY,
         Restore(Layout::All),
     ],
 ];
@@ -235,6 +246,11 @@ fn restore_layout(cfg: &mut LeonidaConfig, layout: Layout) {
         cfg.police.caption_offset_x = defaults.caption_offset_x;
         cfg.police.caption_offset_y = defaults.caption_offset_y;
         cfg.police.caption_max_width_px = defaults.caption_max_width_px;
+    }
+    if matches!(layout, Layout::All) {
+        let defaults = crate::config::PoliceLayoutConfig::default();
+        cfg.police.card_offset_x = defaults.card_offset_x;
+        cfg.police.card_offset_y = defaults.card_offset_y;
     }
 }
 
@@ -588,6 +604,8 @@ impl Item {
             }
             CaptionX => cfg.police.caption_offset_x = offset(cfg.police.caption_offset_x),
             CaptionY => cfg.police.caption_offset_y = offset(cfg.police.caption_offset_y),
+            BoardX => cfg.police.card_offset_x = offset(cfg.police.card_offset_x),
+            BoardY => cfg.police.card_offset_y = offset(cfg.police.card_offset_y),
             CaptionWidth => {
                 let current = cfg.police.caption_max_width_px;
                 cfg.police.caption_max_width_px = if !forward && current > 0. && current <= 160. {
@@ -629,6 +647,8 @@ impl Item {
                     ],
                     forward,
                 );
+                cfg.police.card_offset_x = 0.0;
+                cfg.police.card_offset_y = 0.0;
             }
             EventTime => {
                 cfg.police.major_event_duration_sec =
@@ -752,6 +772,8 @@ impl Item {
             ),
             CaptionX => (M::CaptionX, offset(cfg.police.caption_offset_x)),
             CaptionY => (M::CaptionY, offset(cfg.police.caption_offset_y)),
+            BoardX => (M::BoardX, offset(cfg.police.card_offset_x)),
+            BoardY => (M::BoardY, offset(cfg.police.card_offset_y)),
             CaptionWidth => (
                 M::CaptionWidth,
                 if cfg.police.caption_max_width_px == 0. {

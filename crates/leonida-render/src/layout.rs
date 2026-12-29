@@ -14,8 +14,8 @@ pub(crate) fn regions(
     cfg: &LeonidaConfig,
     w: f32,
     h: f32,
-    dispatch_visible: bool,
-) -> [Option<Bounds>; 3] {
+    police: &crate::police::PoliceView<'_>,
+) -> [Option<Bounds>; 4] {
     let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
     let opacity = cfg.render.opacity;
     let dialogue_lines = snap.effective_dialogue_lines();
@@ -42,8 +42,12 @@ pub(crate) fn regions(
         )
         .bounds()
     });
-    let dispatch = dispatch_visible.then(|| Bounds::dispatch(w, h, ui_scale, cfg));
-    [radio, lyrics, dispatch]
+    let dispatch = police
+        .layers()
+        .2
+        .then(|| Bounds::dispatch(w, h, ui_scale, cfg));
+    let board = crate::police::board_bounds(police, w, h, ui_scale);
+    [radio, lyrics, dispatch, board]
 }
 
 pub(crate) fn overhead_reserved(
@@ -53,10 +57,7 @@ pub(crate) fn overhead_reserved(
     h: f32,
 ) -> [Option<Bounds>; 4] {
     let view = crate::police::PoliceView::from_hud(snap, cfg);
-    let [radio, lyrics, dispatch] = regions(snap, cfg, w, h, view.layers().2);
-    let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
-    let board = crate::police::board_bounds(&view, w, h, ui_scale);
-    [radio, lyrics, dispatch, board]
+    regions(snap, cfg, w, h, &view)
 }
 
 pub(crate) fn scale(width: f32, height: f32) -> f32 {

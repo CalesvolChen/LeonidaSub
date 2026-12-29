@@ -3,10 +3,12 @@
 use crate::abi::Overlay;
 use crate::raster::{FontRole, OutlineStyle, StyledLine, TextAlign, TextRasterizer};
 use leonida_core::caption_layout::{solve_overhead_around_dialogue, OverheadBoxInput, ScreenRect};
-use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor};
+#[cfg(test)]
+use leonida_core::config::OverlayAnchor;
+use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
 use leonida_core::i18n::{Locale, Message};
 use leonida_core::panel::PanelView;
-use leonida_core::placement::{Bounds, LyricsViewport};
+use leonida_core::placement::{effective_police_anchor, Bounds, LyricsAlign, LyricsViewport};
 use leonida_core::snapshot::{
     HudSnapshot, LyricsPanelState, PoliceHudState, PoliceVisualState, RadioCaptionState,
 };
@@ -465,55 +467,21 @@ impl PengvinHud {
         }
 
         if cfg.police.show_status_card && police.card_alpha > 0.01 && police.has_dispatch_facts() {
-            let margin = (24.0 * scale)
-                .min(overlay.width * 0.04)
-                .min(overlay.height * 0.04);
-            let max_card_w = (overlay.width - margin * 2.0).max(160.0);
-            let max_card_h = (overlay.height - margin * 2.0).max(96.0);
-            let card_w = (340.0 * scale).clamp(240.0, 520.0).min(max_card_w);
-            let card_h = (160.0 * scale).clamp(110.0, 260.0).min(max_card_h);
-
-            let card_rect_for = |anchor: OverlayAnchor| -> ScreenRect {
-                let (raw_x, raw_y) = match anchor {
-                    OverlayAnchor::TopRight => (overlay.width - card_w - margin, margin),
-                    OverlayAnchor::BelowWanted => {
-                        (overlay.width - card_w - margin, margin + 72.0 * scale)
-                    }
-                    OverlayAnchor::TopLeft => (margin, margin),
-                    OverlayAnchor::BottomLeft => (margin, overlay.height - card_h - margin),
-                    OverlayAnchor::AboveMinimap => {
-                        (margin, overlay.height - card_h - margin - 210.0 * scale)
-                    }
-                    OverlayAnchor::BottomRight => (
-                        overlay.width - card_w - margin,
-                        overlay.height - card_h - margin,
-                    ),
-                };
-                let max_x = (overlay.width - card_w - margin).max(margin);
-                let max_y = (overlay.height - card_h - margin).max(margin);
-                ScreenRect {
-                    x: raw_x.clamp(margin, max_x),
-                    y: raw_y.clamp(margin, max_y),
-                    w: card_w,
-                    h: card_h,
-                }
-            };
-
-            let mut anchor = cfg.police.anchor;
-            if let Some(lr) = lyrics {
-                let lyrics_on_left = lr.x + lr.w * 0.5 < overlay.width * 0.5;
-                let anchor_on_left = matches!(
-                    anchor,
-                    OverlayAnchor::TopLeft
-                        | OverlayAnchor::BottomLeft
-                        | OverlayAnchor::AboveMinimap
-                );
-                if lyrics_on_left == anchor_on_left {
-                    anchor = flip_anchor_horizontal(anchor);
-                }
-            }
-            let card_rect = card_rect_for(anchor);
-            let (cx, cy) = (card_rect.x, card_rect.y);
+            let anchor = effective_police_anchor(
+                cfg,
+                lyrics.is_some(),
+                lyrics.map_or(0.0, |lr| lr.x + lr.w * 0.5),
+                overlay.width,
+            );
+            let card_rect: ScreenRect = Bounds::police_board(
+                overlay.width,
+                overlay.height,
+                cfg.render.ui_scale,
+                cfg,
+                anchor,
+            )
+            .into();
+            let (cx, cy, card_w, card_h) = (card_rect.x, card_rect.y, card_rect.w, card_rect.h);
             let alpha = police.card_alpha * cfg.render.opacity;
             let header_h = (36.0 * scale).clamp(26.0, card_h * 0.34);
 
@@ -747,6 +715,11 @@ impl PengvinHud {
         );
         let scale = view.hud_scale;
         let text_scale = scale * cfg.music.font_scale;
+        let text_align = match view.align {
+            LyricsAlign::Left => TextAlign::Left,
+            LyricsAlign::Center => TextAlign::Center,
+            LyricsAlign::Right => TextAlign::Right,
+        };
         let mut lines = Vec::new();
         if header {
             lines.push(StyledLine {
@@ -759,7 +732,7 @@ impl PengvinHud {
                 line_height: 20.0 * scale,
                 color: [220, 200, 240, 255],
                 bold: true,
-                align: TextAlign::Left,
+                align: text_align,
                 font_role: FontRole::Ui,
             });
         }
@@ -790,37 +763,54 @@ impl PengvinHud {
                     line_height: 22.0 * text_scale,
                     color,
                     bold: line.is_active,
-                    align: TextAlign::Left,
+                    align: text_align,
                     font_role: FontRole::Ui,
                 });
             }
         }
         let text_width = view.panel_w;
         let ScreenRect { x, y, w, h } = view.bounds().into();
-        let text_height = (h - 36.0 * scale).max(1.0);
+        let vpad = if header { 12.0 * scale } else { 8.0 * scale };
+        let top_pad = if header && view.align == LyricsAlign::Center {
+            28.0 * scale
+        } else {
+            vpad
+        };
+        let text_height = (h - top_pad - vpad).max(1.0);
         let slot = self.prepare(overlay, SLOT_LYRICS, &lines, text_width, Some(text_height))?;
         let background = cfg.music.background_opacity * alpha;
         overlay.rect(x, y, w, h, [0.05, 0.06, 0.10, 0.72 * background], 10.0);
         overlay.outline(x, y, w, h, [1.0, 1.0, 1.0, 0.18 * background], 10.0, 1.0);
-        // Equalizer bars motif.
-        for i in 0..4 {
-            let bh = (8.0 + ((i * 5 + 3) % 12) as f32) * scale;
-            overlay.rect(
-                x + (14.0 + i as f32 * 5.0) * scale,
-                y + 24.0 * scale - bh,
-                3.0 * scale,
-                bh,
-                [0.98, 0.45, 0.72, background],
-                1.0,
-            );
+        if header {
+            let eq_base_x = match view.align {
+                LyricsAlign::Right => x + 14.0 * scale,
+                LyricsAlign::Left => x + w - 32.0 * scale,
+                LyricsAlign::Center => x + (w - 18.0 * scale) * 0.5,
+            };
+            for i in 0..4 {
+                let bh = (8.0 + ((i * 5 + 3) % 12) as f32) * scale;
+                overlay.rect(
+                    eq_base_x + (i as f32 * 5.0) * scale,
+                    y + 24.0 * scale - bh,
+                    3.0 * scale,
+                    bh,
+                    [0.98, 0.45, 0.72, background],
+                    1.0,
+                );
+            }
         }
 
         let (tw, th) = slot.fit(text_width, text_height);
+        let draw_x = match view.align {
+            LyricsAlign::Left => view.panel_x,
+            LyricsAlign::Center => view.panel_x + ((text_width - tw) * 0.5).max(0.0),
+            LyricsAlign::Right => view.panel_x + (text_width - tw).max(0.0),
+        };
         slot.draw(
             overlay,
             ScreenRect {
-                x: view.panel_x,
-                y: y + (h - th) * 0.5 + 10.0 * scale,
+                x: draw_x,
+                y: y + top_pad + ((h - top_pad - vpad - th) * 0.5).max(0.0),
                 w: tw,
                 h: th,
             },
@@ -1024,15 +1014,6 @@ impl PengvinHud {
                 },
             );
         }
-    }
-}
-
-fn flip_anchor_horizontal(anchor: OverlayAnchor) -> OverlayAnchor {
-    match anchor {
-        OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => OverlayAnchor::TopLeft,
-        OverlayAnchor::TopLeft => OverlayAnchor::TopRight,
-        OverlayAnchor::BottomRight => OverlayAnchor::BottomLeft,
-        OverlayAnchor::BottomLeft | OverlayAnchor::AboveMinimap => OverlayAnchor::BottomRight,
     }
 }
 
@@ -1782,5 +1763,73 @@ pub(crate) mod test_overlay {
         assert_eq!(state.destroy_calls.load(Ordering::Relaxed), 2);
         assert_eq!(state.create_calls.load(Ordering::Relaxed), 3);
         assert_eq!(state.draw_calls.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn lyrics_alignment_and_police_card_offset_disable_auto_flip() {
+        let mut snap = HudSnapshot::default();
+        leonida_probe::engine::fill_smoke_preview_snapshot(&mut snap, Default::default());
+        snap.lyrics.lines.truncate(1);
+        snap.lyrics.lines[0].source = "Short line".into();
+        snap.lyrics.lines[0].translated = String::new();
+        snap.lyrics.lines[0].is_active = true;
+        snap.police.major_event.visible = false;
+
+        let state = MockOverlayState::default();
+        let overlay = make_mock_overlay(&state);
+        let mut hud = PengvinHud::new();
+
+        for (offset_x, expected_align) in [
+            (-0.8, LyricsAlign::Left),
+            (-0.35, LyricsAlign::Center),
+            (0.0, LyricsAlign::Right),
+        ] {
+            let mut cfg = LeonidaConfig::default();
+            cfg.music.show_header_card = false;
+            cfg.music.max_visible_lines = 1;
+            cfg.music.offset_x = offset_x;
+            cfg.police.anchor = OverlayAnchor::TopLeft;
+            cfg.police.card_offset_x = 0.05;
+            cfg.police.card_offset_y = 0.04;
+            state.canvases.lock().clear();
+            state.panels.lock().clear();
+            hud.render(&overlay, &cfg, &snap, None);
+
+            let view = LyricsViewport::new(
+                overlay.width,
+                overlay.height,
+                cfg.render.ui_scale,
+                &cfg.music,
+                false,
+                true,
+            );
+            assert_eq!(view.align, expected_align);
+            let draws = state.canvases.lock();
+            let lyric_rect = draws
+                .iter()
+                .find(|(id, _)| *id == hud.cache.slots[&SLOT_LYRICS].canvas_id)
+                .unwrap()
+                .1;
+            let expected_x = match expected_align {
+                LyricsAlign::Left => view.panel_x,
+                LyricsAlign::Center => {
+                    view.panel_x + ((view.panel_w - lyric_rect.w) * 0.5).max(0.0)
+                }
+                LyricsAlign::Right => view.panel_x + (view.panel_w - lyric_rect.w).max(0.0),
+            };
+            assert!(
+                (lyric_rect.x - expected_x).abs() < 0.5,
+                "offset_x={offset_x} align={expected_align:?} got x={} expected={expected_x}",
+                lyric_rect.x
+            );
+
+            let card_panel = state.panels.lock()[1];
+            assert!(
+                card_panel.x < overlay.width * 0.5,
+                "card_offset disables auto-flip when lyrics is also on the left"
+            );
+            assert!(card_panel.x > 0.04 * overlay.width);
+            assert!(card_panel.y > 0.04 * overlay.height);
+        }
     }
 }

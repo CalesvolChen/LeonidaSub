@@ -956,6 +956,9 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
         cfg.music.right_margin_px.to_bits().hash(&mut h);
         cfg.music.offset_x.to_bits().hash(&mut h);
         cfg.music.offset_y.to_bits().hash(&mut h);
+        cfg.music.max_visible_lines.hash(&mut h);
+        cfg.music.font_scale.to_bits().hash(&mut h);
+        (cfg.music.display as u8).hash(&mut h);
     } else if !show_radio && !police.visible() && probe.is_none() && snap.settings.is_none() {
         return None;
     }
@@ -1219,5 +1222,32 @@ mod tests {
         assert_eq!(age_hash, hash(&snap));
         snap.police.deployments[0].age_sec = 15.2;
         assert_ne!(age_hash, hash(&snap));
+    }
+
+    #[test]
+    fn police_card_offset_and_layout_preview_lyrics_settings_invalidate_hud_hash() {
+        let mut snap = wanted();
+        snap.police.location_text = Some("Ocean Beach".into());
+        let mut cfg = LeonidaConfig::default();
+
+        let base = compute_hud_content_hash(&snap, &cfg).unwrap();
+        cfg.police.card_offset_x = 0.12;
+        let shifted_x = compute_hud_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(base, shifted_x);
+        cfg.police.card_offset_y = -0.08;
+        let shifted_xy = compute_hud_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(shifted_x, shifted_xy);
+
+        snap.layout_cursor = Some((0.5, 0.5));
+        let preview_base = compute_hud_content_hash(&snap, &cfg).unwrap();
+        cfg.music.max_visible_lines = 3;
+        let lines_changed = compute_hud_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(preview_base, lines_changed);
+        cfg.music.font_scale = 1.4;
+        let font_changed = compute_hud_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(lines_changed, font_changed);
+        cfg.music.display = ChannelDisplayMode::SourceOnly;
+        let display_changed = compute_hud_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(font_changed, display_changed);
     }
 }

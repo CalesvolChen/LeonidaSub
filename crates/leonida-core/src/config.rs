@@ -257,6 +257,8 @@ pub struct PoliceLayoutConfig {
     pub show_major_event_banner: bool,
     pub keep_intel_until_clear: bool,
     pub anchor: OverlayAnchor,
+    pub card_offset_x: f32,
+    pub card_offset_y: f32,
     pub fact_expire_sec: f32,
     pub status_idle_timeout_sec: f32,
     pub major_event_duration_sec: f32,
@@ -277,6 +279,8 @@ impl Default for PoliceLayoutConfig {
             show_major_event_banner: true,
             keep_intel_until_clear: true,
             anchor: OverlayAnchor::TopLeft,
+            card_offset_x: 0.0,
+            card_offset_y: 0.0,
             fact_expire_sec: 45.0,
             status_idle_timeout_sec: 30.0,
             major_event_duration_sec: 6.5,
@@ -502,6 +506,8 @@ impl LeonidaConfig {
             ("radio.offset_y", self.radio.offset_y),
             ("police.caption_offset_x", self.police.caption_offset_x),
             ("police.caption_offset_y", self.police.caption_offset_y),
+            ("police.card_offset_x", self.police.card_offset_x),
+            ("police.card_offset_y", self.police.card_offset_y),
         ] {
             ensure!(
                 (-1.0..=1.0).contains(&value),

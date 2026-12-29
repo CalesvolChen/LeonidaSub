@@ -1,6 +1,8 @@
 use crate::abi::{HostApi, Overlay, BLOCK_MOUSE, MOUSE_LEFT, MOUSE_RIGHT};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
-use leonida_core::placement::{Bounds, Edit, LayoutEditor, LyricsViewport, Pointer, RadioViewport};
+use leonida_core::placement::{
+    effective_police_anchor, Bounds, Edit, LayoutEditor, LyricsViewport, Pointer, RadioViewport,
+};
 
 #[derive(Default)]
 pub(super) struct Editor {
@@ -83,10 +85,11 @@ pub(super) fn draw(overlay: &Overlay, cfg: &LeonidaConfig) {
             1.5,
         );
     };
-    if cfg.music.display != ChannelDisplayMode::Off {
-        frame(
-            LyricsViewport::new(w, h, scale, &cfg.music, cfg.music.show_header_card, true).bounds(),
-        );
+    let lyrics_bounds = (cfg.music.display != ChannelDisplayMode::Off).then(|| {
+        LyricsViewport::new(w, h, scale, &cfg.music, cfg.music.show_header_card, true).bounds()
+    });
+    if let Some(bounds) = lyrics_bounds {
+        frame(bounds);
     }
     if cfg.radio.display != ChannelDisplayMode::Off {
         frame(RadioViewport::new_for_dialogue(
@@ -98,8 +101,19 @@ pub(super) fn draw(overlay: &Overlay, cfg: &LeonidaConfig) {
             0,
         ));
     }
-    if cfg.police.display != ChannelDisplayMode::Off && cfg.police.show_caption {
-        frame(Bounds::dispatch(w, h, scale, cfg));
+    if cfg.police.display != ChannelDisplayMode::Off {
+        if cfg.police.show_caption {
+            frame(Bounds::dispatch(w, h, scale, cfg));
+        }
+        if cfg.police.show_status_card || cfg.police.show_major_event_banner {
+            let eff_anchor = effective_police_anchor(
+                cfg,
+                lyrics_bounds.is_some(),
+                lyrics_bounds.map_or(0.0, |b| (b.left + b.right) * 0.5),
+                w,
+            );
+            frame(Bounds::police_board(w, h, scale, cfg, eff_anchor));
+        }
     }
 }
 
@@ -167,6 +181,62 @@ mod tests {
         let outlines = OUTLINES.lock();
         assert_eq!(outlines.len(), 1);
         let (x, y, w, h) = outlines[0];
+        assert!((x - expected.left).abs() < 0.01);
+        assert!((y - expected.top).abs() < 0.01);
+        assert!((w - (expected.right - expected.left)).abs() < 0.01);
+        assert!((h - (expected.bottom - expected.top)).abs() < 0.01);
+    }
+
+    #[test]
+    fn police_board_preview_frame_follows_visibility_and_offset() {
+        static OUTLINES: Mutex<Vec<(f32, f32, f32, f32)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn capture_outline(
+            _: usize,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) {
+            OUTLINES.lock().push((x, y, w, h));
+        }
+
+        let state = MockOverlayState::default();
+        let mut overlay = make_mock_overlay(&state);
+        overlay.outline = capture_outline;
+
+        let mut cfg = LeonidaConfig::default();
+        cfg.music.display = ChannelDisplayMode::Off;
+        cfg.radio.display = ChannelDisplayMode::Off;
+        cfg.police.display = ChannelDisplayMode::Bilingual;
+        cfg.police.show_caption = true;
+        cfg.police.show_status_card = false;
+        cfg.police.show_major_event_banner = false;
+
+        OUTLINES.lock().clear();
+        draw(&overlay, &cfg);
+        assert_eq!(OUTLINES.lock().len(), 1);
+
+        cfg.police.show_status_card = true;
+        cfg.police.card_offset_x = -0.1;
+        cfg.police.card_offset_y = 0.05;
+        OUTLINES.lock().clear();
+        draw(&overlay, &cfg);
+        let expected = Bounds::police_board(
+            overlay.width,
+            overlay.height,
+            cfg.render.ui_scale,
+            &cfg,
+            cfg.police.anchor,
+        );
+        let outlines = OUTLINES.lock();
+        assert_eq!(outlines.len(), 2);
+        let (x, y, w, h) = outlines[1];
         assert!((x - expected.left).abs() < 0.01);
         assert!((y - expected.top).abs() < 0.01);
         assert!((w - (expected.right - expected.left)).abs() < 0.01);

@@ -86,6 +86,7 @@ pub(crate) struct PoliceView<'a> {
     state: &'a PoliceHudState,
     locale: Locale,
     anchor: OverlayAnchor,
+    card_offset: (f32, f32),
     times: ReportTimes,
     card_alpha: f32,
     event_alpha: f32,
@@ -97,7 +98,9 @@ impl<'a> PoliceView<'a> {
     pub(crate) fn from_hud(snap: &'a HudSnapshot, cfg: &LeonidaConfig) -> Self {
         let locale = Locale::resolve_system(&cfg.general.ui_language);
         let mut view = Self::new_with_locale(&snap.police, &cfg.police, cfg.render.opacity, locale);
-        if crate::lyrics::panel_visible(&snap.lyrics, &cfg.music, cfg.render.opacity) {
+        let lyrics_visible =
+            crate::lyrics::panel_visible(&snap.lyrics, &cfg.music, cfg.render.opacity);
+        let lyrics_center_x = if lyrics_visible {
             let header = crate::lyrics::header_visible(&snap.lyrics, &cfg.music);
             let has_lines =
                 !crate::lyrics::LyricsWindow::new(&snap.lyrics, cfg.music.max_visible_lines)
@@ -111,23 +114,16 @@ impl<'a> PoliceView<'a> {
                 header,
                 has_lines,
             );
-            let lyrics_on_right = (vp.veil_left + vp.veil_right) * 0.5 >= 1920.0 * 0.5;
-            view.anchor = if lyrics_on_right {
-                match view.anchor {
-                    OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => OverlayAnchor::TopLeft,
-                    OverlayAnchor::BottomRight => OverlayAnchor::BottomLeft,
-                    a => a,
-                }
-            } else {
-                match view.anchor {
-                    OverlayAnchor::TopLeft => OverlayAnchor::TopRight,
-                    OverlayAnchor::BottomLeft | OverlayAnchor::AboveMinimap => {
-                        OverlayAnchor::BottomRight
-                    }
-                    a => a,
-                }
-            };
-        }
+            (vp.veil_left + vp.veil_right) * 0.5
+        } else {
+            0.0
+        };
+        view.anchor = leonida_core::placement::effective_police_anchor(
+            cfg,
+            lyrics_visible,
+            lyrics_center_x,
+            1920.0,
+        );
         view
     }
     #[cfg(test)]
@@ -159,6 +155,7 @@ impl<'a> PoliceView<'a> {
             state,
             locale,
             anchor: cfg.anchor,
+            card_offset: (cfg.card_offset_x, cfg.card_offset_y),
             times: ReportTimes::new(state, cfg),
             card_alpha: alpha(
                 cfg.show_status_card && state.has_dispatch_facts(),
@@ -216,6 +213,8 @@ impl Hash for PoliceView<'_> {
         self.locale.hash(h);
         if self.card_alpha > 0.0 || self.event_alpha > 0.0 {
             (self.anchor as u8).hash(h);
+            self.card_offset.0.to_bits().hash(h);
+            self.card_offset.1.to_bits().hash(h);
         }
         self.card_alpha.to_bits().hash(h);
         self.event_alpha.to_bits().hash(h);
@@ -769,31 +768,14 @@ pub(crate) fn board_bounds(view: &PoliceView, w: f32, h: f32, ui_scale: f32) -> 
     if (!has_card && !has_banner) || w < 16.0 || h < 16.0 {
         return None;
     }
-    let anchor = view.anchor();
-    let right = matches!(
-        anchor,
-        OverlayAnchor::TopRight | OverlayAnchor::BottomRight | OverlayAnchor::BelowWanted
-    );
-    let margin = 32.0 * (w / 1920.0).min(h / 1080.0);
-    let top = h * if right { 0.26 } else { 0.155 };
-    let bottom = h * if anchor == OverlayAnchor::AboveMinimap {
-        0.655
-    } else {
-        0.69
-    };
-    let desired = (w / 1920.0).min(h / 1080.0) * ui_scale.clamp(0.5, 2.5);
-    let width = (WIDTH * desired).min((w * 0.33 - margin).max(1.0));
-    let (left, right_x) = if right {
-        (w - margin - width, w - margin)
-    } else {
-        (margin, margin + width)
-    };
-    Some(Bounds {
-        left,
-        top,
-        right: right_x,
-        bottom,
-    })
+    Some(
+        Bounds::default_police_board(w, h, ui_scale, view.anchor).shifted(
+            w,
+            h,
+            view.card_offset.0,
+            view.card_offset.1,
+        ),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -834,6 +816,18 @@ pub(crate) fn draw_tactical_board(
                 wider,
             );
         }
+    }
+    let base_bounds = Bounds::default_police_board(width, height, ui_scale, view.anchor);
+    let (dx, dy) = base_bounds.translation(width, height, view.card_offset.0, view.card_offset.1);
+    if dx != 0.0 || dy != 0.0 {
+        let max_panel_w = stack.iter().map(|p| p.width).fold(0.0f32, f32::max) * placement.scale;
+        let stack_h_px = stack_height(&stack) * placement.scale;
+        placement.edge = if placement.right {
+            (placement.edge + dx).clamp(max_panel_w.min(width), width)
+        } else {
+            (placement.edge + dx).clamp(0.0, (width - max_panel_w).max(0.0))
+        };
+        placement.top = (placement.top + dy).clamp(0.0, (height - stack_h_px).max(0.0));
     }
     let mut painter = Painter::new(ctx, display)?;
     let scale = placement.scale;
@@ -1229,5 +1223,73 @@ mod tests {
         let view = PoliceView::from_hud(&snap, &cfg);
         assert_eq!(view.locale(), Locale::En);
         assert_ne!(crate::radio::dispatch_speaker(view.locale()), "警频");
+    }
+
+    #[test]
+    fn card_offset_suppresses_auto_flip_and_shifts_board_bounds_within_screen() {
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.police.visible = true;
+        snap.police.card_alpha = 1.0;
+        snap.police.location_text = Some("Ocean Beach".into());
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.track_title = "Night Drive".into();
+
+        let mut cfg = LeonidaConfig::default();
+        cfg.music.show_header_card = true;
+        cfg.police.anchor = OverlayAnchor::TopRight;
+
+        let default_view = PoliceView::from_hud(&snap, &cfg);
+        assert_eq!(default_view.anchor(), OverlayAnchor::TopLeft);
+
+        cfg.police.card_offset_x = -0.15;
+        cfg.police.card_offset_y = 0.2;
+        let shifted_view = PoliceView::from_hud(&snap, &cfg);
+        assert_eq!(shifted_view.anchor(), OverlayAnchor::TopRight);
+
+        let base = Bounds::default_police_board(1920.0, 1080.0, 1.0, OverlayAnchor::TopRight);
+        let shifted = board_bounds(&shifted_view, 1920.0, 1080.0, 1.0).unwrap();
+        assert!(shifted.left < base.left);
+        assert!(shifted.top > base.top);
+        assert!(shifted.left >= 0.0 && shifted.right <= 1920.0);
+        assert!(shifted.top >= 0.0 && shifted.bottom <= 1080.0);
+
+        for (ox, oy) in [(-1.0, -1.0), (1.0, 1.0)] {
+            cfg.police.card_offset_x = ox;
+            cfg.police.card_offset_y = oy;
+            let edge_view = PoliceView::from_hud(&snap, &cfg);
+            let rect = board_bounds(&edge_view, 1920.0, 1080.0, 1.0).unwrap();
+            assert!(rect.left >= 0.0 && rect.right <= 1920.0 + 1e-3);
+            assert!(rect.top >= 0.0 && rect.bottom <= 1080.0 + 1e-3);
+        }
+    }
+
+    #[test]
+    fn captions_only_mode_hides_tactical_board_and_keeps_caption_layer() {
+        let mut cfg = LeonidaConfig::default();
+        cfg.police.show_status_card = false;
+        cfg.police.show_major_event_banner = false;
+        cfg.police.show_caption = true;
+
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.police.visible = true;
+        snap.police.card_alpha = 1.0;
+        snap.police.location_text = Some("Vice Beach".into());
+        snap.police.major_event.visible = true;
+        snap.police.major_event.alpha = 1.0;
+        snap.police.major_event.title = "Roadblock".into();
+        snap.police.caption_visible = true;
+        snap.police.caption_alpha = 1.0;
+        snap.police.caption_source = "All units respond".into();
+
+        let view = PoliceView::from_hud(&snap, &cfg);
+        assert_eq!(view.layers(), (false, false, true));
+        assert_eq!(board_bounds(&view, 1920.0, 1080.0, 1.0), None);
     }
 }

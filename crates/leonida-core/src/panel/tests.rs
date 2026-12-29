@@ -93,10 +93,11 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
                 }
                 Restore(Layout::All) => {
                     assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::Changed);
-                    assert_eq!(
-                        toml::Table::try_from(&cfg)?,
-                        toml::Table::try_from(&before)?
-                    );
+                    assert_eq!(toml::Table::try_from(&cfg)?, initial);
+                    watcher.persist(&before, &cfg)?;
+                    assert!(watcher.try_poll_reload()?.is_none());
+                    cfg = LeonidaConfig::load_or_default(&file)?;
+                    assert_eq!(toml::Table::try_from(&cfg)?, initial);
                     press(&mut panel, &mut cfg, 0x22);
                     continue;
                 }
@@ -174,6 +175,8 @@ fn layout_adjustments_and_resets_are_scoped_to_the_selected_channel() {
         cfg.radio.max_width_px - 20.
     );
     CaptionX.adjust(&mut cfg, &[], true);
+    BoardX.adjust(&mut cfg, &[], true);
+    BoardY.adjust(&mut cfg, &[], false);
     MusicX.adjust(&mut cfg, &[], false);
     MusicFont.adjust(&mut cfg, &[], true);
     MusicBackground.adjust(&mut cfg, &[], false);
@@ -186,6 +189,10 @@ fn layout_adjustments_and_resets_are_scoped_to_the_selected_channel() {
     assert_eq!((cfg.radio.offset_x, cfg.radio.offset_y), (0., 0.));
     assert_eq!(cfg.music.offset_x, -0.01);
     assert_eq!(cfg.police.caption_offset_x, 0.01);
+    assert_eq!(
+        (cfg.police.card_offset_x, cfg.police.card_offset_y),
+        (0.01, -0.01)
+    );
     for _ in 0..5 {
         press(&mut panel, &mut cfg, 0x21);
     }

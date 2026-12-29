@@ -1,9 +1,50 @@
 //! Shared layout for drawing, hit testing and dragging in preview mode.
 use crate::caption_layout::{RadioBand, ScreenRect, LYRICS_BOTTOM, SAFE_TOP};
-use crate::config::{ChannelDisplayMode, LeonidaConfig, MusicLyricsConfig, RadioCaptionConfig};
+use crate::config::{
+    ChannelDisplayMode, LeonidaConfig, MusicLyricsConfig, OverlayAnchor, RadioCaptionConfig,
+};
 use crate::snapshot::NativeSubtitleSize;
 
 pub const MAX_LYRICS_LINE_SURFACE_W: u32 = 1536;
+pub const POLICE_BOARD_WIDTH_1080P: f32 = 372.0;
+const POLICE_BOARD_PREVIEW_HEIGHT_1080P: f32 = 264.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LyricsAlign {
+    Left,
+    Center,
+    Right,
+}
+
+pub fn flip_anchor_horizontal(anchor: OverlayAnchor) -> OverlayAnchor {
+    match anchor {
+        OverlayAnchor::TopLeft => OverlayAnchor::TopRight,
+        OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => OverlayAnchor::TopLeft,
+        OverlayAnchor::BottomLeft | OverlayAnchor::AboveMinimap => OverlayAnchor::BottomRight,
+        OverlayAnchor::BottomRight => OverlayAnchor::BottomLeft,
+    }
+}
+
+pub fn effective_police_anchor(
+    cfg: &LeonidaConfig,
+    lyrics_visible: bool,
+    lyrics_center_x: f32,
+    screen_w: f32,
+) -> OverlayAnchor {
+    if cfg.police.card_offset_x != 0.0 || cfg.police.card_offset_y != 0.0 || !lyrics_visible {
+        return cfg.police.anchor;
+    }
+    let lyrics_on_right = lyrics_center_x >= screen_w * 0.5;
+    let anchor_on_right = matches!(
+        cfg.police.anchor,
+        OverlayAnchor::TopRight | OverlayAnchor::BottomRight | OverlayAnchor::BelowWanted
+    );
+    if lyrics_on_right == anchor_on_right {
+        flip_anchor_horizontal(cfg.police.anchor)
+    } else {
+        cfg.police.anchor
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
@@ -82,7 +123,62 @@ impl Bounds {
         )
     }
 
-    fn translation(self, w: f32, h: f32, x: f32, y: f32) -> (f32, f32) {
+    pub fn default_police_board(w: f32, h: f32, ui_scale: f32, anchor: OverlayAnchor) -> Self {
+        let right = matches!(
+            anchor,
+            OverlayAnchor::TopRight | OverlayAnchor::BottomRight | OverlayAnchor::BelowWanted
+        );
+        let bottom_aligned = matches!(
+            anchor,
+            OverlayAnchor::BottomLeft | OverlayAnchor::BottomRight | OverlayAnchor::AboveMinimap
+        );
+        let base_scale = (w / 1920.0).min(h / 1080.0);
+        let margin = 32.0 * base_scale;
+        let lane_top = h * if right { 0.26 } else { 0.155 };
+        let lane_bottom = h * if anchor == OverlayAnchor::AboveMinimap {
+            0.655
+        } else {
+            0.69
+        };
+        let desired = base_scale * ui_scale.clamp(0.5, 2.5);
+        let width = (POLICE_BOARD_WIDTH_1080P * desired).min((w * 0.33 - margin).max(1.0));
+        let height = (POLICE_BOARD_PREVIEW_HEIGHT_1080P * desired)
+            .min((lane_bottom - lane_top).max(1.0))
+            .max(1.0);
+        let (left, right_x) = if right {
+            (w - margin - width, w - margin)
+        } else {
+            (margin, margin + width)
+        };
+        let (top, bottom) = if bottom_aligned {
+            (lane_bottom - height, lane_bottom)
+        } else {
+            (lane_top, lane_top + height)
+        };
+        Self {
+            left,
+            top,
+            right: right_x,
+            bottom,
+        }
+    }
+
+    pub fn police_board(
+        w: f32,
+        h: f32,
+        ui_scale: f32,
+        cfg: &LeonidaConfig,
+        effective_anchor: OverlayAnchor,
+    ) -> Self {
+        Self::default_police_board(w, h, ui_scale, effective_anchor).shifted(
+            w,
+            h,
+            cfg.police.card_offset_x,
+            cfg.police.card_offset_y,
+        )
+    }
+
+    pub fn translation(self, w: f32, h: f32, x: f32, y: f32) -> (f32, f32) {
         (
             (x * w).clamp(-self.left, (w - self.right).max(-self.left)),
             (y * h).clamp(-self.top, (h - self.bottom).max(-self.top)),
@@ -127,6 +223,7 @@ pub struct LyricsViewport {
     pub veil_right: f32,
     pub veil_top: f32,
     pub veil_bottom: f32,
+    pub align: LyricsAlign,
 }
 
 impl LyricsViewport {
@@ -142,59 +239,106 @@ impl LyricsViewport {
         let top = (h * 0.26).ceil();
         let bottom = (h * LYRICS_BOTTOM).floor();
         let room = (bottom - top).max(1.0);
-        let header_pad = if header { 104.0 } else { 24.0 };
-        let footer_pad = 24.0;
+        let scale_ref_header = if header { 104.0 } else { 24.0 };
         let desired = (w / 1920.0).min(h / 1080.0) * ui_scale.clamp(0.5, 2.5);
-        let hud_scale = desired.min(room / (header_pad + 260.0 + footer_pad));
+        let hud_scale = desired.min(room / (scale_ref_header + 260.0 + 24.0));
         let pad_x = (8.0 * hud_scale).ceil();
         let pad_y = (6.0 * hud_scale).ceil();
+        let fade_pad = 36.0 * hud_scale;
         let max_panel_w = (w * 0.33).min(MAX_LYRICS_LINE_SURFACE_W as f32) - 2.0 * pad_x;
         let panel_w = (music.width_px.max(280.0) * hud_scale)
             .min(max_panel_w)
             .max(1.0);
         let margin = (music.right_margin_px * hud_scale)
             .clamp(pad_x, (w * 0.33 - panel_w - pad_x).max(pad_x));
-        let panel_x = w - margin - panel_w;
+        let base_panel_x = w - margin - panel_w;
         let header_h = if header {
             // DirectWrite enforces an 8px font minimum, even at the smallest UI scale.
-            (header_pad * hud_scale).max(2.0 * 8.0 * 2.4 + 27.0 * hud_scale)
+            (104.0 * hud_scale).max(2.0 * 8.0 * 2.4 + 27.0 * hud_scale)
         } else {
-            header_pad * hud_scale
+            10.0 * hud_scale
         };
-        let lyrics_y = (h * 0.32)
-            .min(bottom - (260.0 + footer_pad) * hud_scale)
-            .max(top + header_h);
+        let footer_h = 10.0 * hud_scale;
+        let max_lyrics_h = (bottom - top - header_h - footer_h).max(1.0);
         let lyrics_h = if has_lines {
-            (h * 0.34)
-                .max(260.0 * hud_scale)
-                .min(bottom - lyrics_y - footer_pad * hud_scale)
-                .max(1.0)
+            let default_full_h = (h * 0.34).max(260.0 * hud_scale).min(max_lyrics_h).max(1.0);
+            let lines = music.max_visible_lines.clamp(1, 9);
+            let fs = music.font_scale.clamp(0.5, 2.0);
+            let active_h = if music.display == ChannelDisplayMode::Bilingual {
+                76.0
+            } else {
+                44.0
+            } * fs
+                * hud_scale;
+            let other_h = 38.0 * fs * hud_scale;
+            let active_gap = 22.0 * hud_scale;
+            let inactive_gap = 14.0 * hud_scale;
+            let vertical_pad = 16.0 * hud_scale;
+            let target_h = match lines {
+                1 => active_h + vertical_pad,
+                2 => active_h + other_h + active_gap + vertical_pad,
+                n => {
+                    let others = (n - 1) as f32;
+                    let inactive_gaps = n.saturating_sub(3) as f32;
+                    active_h
+                        + others * other_h
+                        + 2.0 * active_gap
+                        + inactive_gaps * inactive_gap
+                        + vertical_pad
+                }
+            };
+            if lines >= 5 {
+                target_h.max(default_full_h).min(max_lyrics_h).max(1.0)
+            } else {
+                target_h.min(max_lyrics_h).max(1.0)
+            }
         } else {
             0.0
         };
-        let veil_left = (panel_x - 36.0 * hud_scale).max(0.0);
-        let veil_right = (panel_x + panel_w + pad_x).min(w);
-        let veil_top = (lyrics_y - header_h).max(top);
-        let veil_bottom = (lyrics_y + lyrics_h + footer_pad * hud_scale).min(bottom);
+        let lyrics_y = (h * 0.32)
+            .min(bottom - lyrics_h - footer_h)
+            .max(top + header_h);
+        let base_veil_left = (base_panel_x - fade_pad).max(0.0);
+        let base_veil_right = (base_panel_x + panel_w + pad_x).min(w);
+        let base_veil_top = (lyrics_y - header_h).max(top);
+        let base_veil_bottom = (lyrics_y + lyrics_h + footer_h).min(bottom);
         let bounds = Bounds {
-            left: veil_left,
-            top: veil_top,
-            right: veil_right,
-            bottom: veil_bottom,
+            left: base_veil_left,
+            top: base_veil_top,
+            right: base_veil_right,
+            bottom: base_veil_bottom,
         };
         let (dx, dy) = bounds.translation(w, h, music.offset_x, music.offset_y);
+        let veil_left = base_veil_left + dx;
+        let veil_right = base_veil_right + dx;
+        let veil_top = base_veil_top + dy;
+        let veil_bottom = base_veil_bottom + dy;
+        let center_frac = ((veil_left + veil_right) * 0.5) / w.max(1.0);
+        let align = if center_frac < 0.38 {
+            LyricsAlign::Left
+        } else if center_frac > 0.62 {
+            LyricsAlign::Right
+        } else {
+            LyricsAlign::Center
+        };
+        let panel_x = match align {
+            LyricsAlign::Right => (veil_right - pad_x - panel_w).max(veil_left),
+            LyricsAlign::Left => (veil_left + pad_x).min((veil_right - panel_w).max(veil_left)),
+            LyricsAlign::Center => veil_left + ((veil_right - veil_left - panel_w) * 0.5).max(0.0),
+        };
         Self {
             hud_scale,
             pad_x,
             pad_y,
-            panel_x: panel_x + dx,
+            panel_x,
             panel_w,
             lyrics_y: lyrics_y + dy,
             lyrics_h,
-            veil_left: veil_left + dx,
-            veil_right: veil_right + dx,
-            veil_top: veil_top + dy,
-            veil_bottom: veil_bottom + dy,
+            veil_left,
+            veil_right,
+            veil_top,
+            veil_bottom,
+            align,
         }
     }
 
@@ -227,6 +371,7 @@ enum Channel {
     Music,
     Radio,
     Dispatch,
+    PoliceBoard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -243,6 +388,9 @@ impl Placement {
             Channel::Radio => (cfg.radio.offset_x, cfg.radio.offset_y) = (self.x, self.y),
             Channel::Dispatch => {
                 (cfg.police.caption_offset_x, cfg.police.caption_offset_y) = (self.x, self.y)
+            }
+            Channel::PoliceBoard => {
+                (cfg.police.card_offset_x, cfg.police.card_offset_y) = (self.x, self.y)
             }
         }
     }
@@ -313,6 +461,20 @@ impl LayoutEditor {
             offset_y: 0.0,
             ..cfg.radio.clone()
         };
+        let lyrics_active =
+            LyricsViewport::new(w, h, scale, &cfg.music, cfg.music.show_header_card, true);
+        let eff_board_anchor = effective_police_anchor(
+            cfg,
+            cfg.music.display != ChannelDisplayMode::Off,
+            (lyrics_active.veil_left + lyrics_active.veil_right) * 0.5,
+            w,
+        );
+        let board_base = Bounds::default_police_board(w, h, scale, cfg.police.anchor);
+        let board_current = if cfg.police.card_offset_x == 0.0 && cfg.police.card_offset_y == 0.0 {
+            Bounds::default_police_board(w, h, scale, eff_board_anchor)
+        } else {
+            board_base.shifted(w, h, cfg.police.card_offset_x, cfg.police.card_offset_y)
+        };
         self.update(
             cfg,
             pointer,
@@ -320,9 +482,12 @@ impl LayoutEditor {
             LyricsViewport::new(w, h, scale, &music, music.show_header_card, true).bounds(),
             RadioViewport::new_for_dialogue(w, h, scale, &radio, cfg.npc.native_subtitle_size, 0),
             Bounds::default_dispatch(w, h, scale, cfg),
+            board_base,
+            board_current,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn update(
         &mut self,
         cfg: &LeonidaConfig,
@@ -331,6 +496,8 @@ impl LayoutEditor {
         music: Bounds,
         radio: Bounds,
         dispatch: Bounds,
+        board_base: Bounds,
+        board_current: Bounds,
     ) -> Edit {
         let (w, h) = size;
         let Some((left, right)) = self.buttons.replace((pointer.left, pointer.right)) else {
@@ -341,6 +508,7 @@ impl LayoutEditor {
                 Channel::Music => music,
                 Channel::Radio => radio,
                 Channel::Dispatch => dispatch,
+                Channel::PoliceBoard => board_base,
             };
             let (dx, dy) = original.translation(
                 w,
@@ -371,33 +539,44 @@ impl LayoutEditor {
             (
                 Channel::Music,
                 music,
+                music.shifted(w, h, cfg.music.offset_x, cfg.music.offset_y),
                 cfg.music.display,
-                cfg.music.offset_x,
-                cfg.music.offset_y,
             ),
             (
                 Channel::Radio,
                 radio,
+                radio.shifted(w, h, cfg.radio.offset_x, cfg.radio.offset_y),
                 cfg.radio.display,
-                cfg.radio.offset_x,
-                cfg.radio.offset_y,
             ),
             (
                 Channel::Dispatch,
                 dispatch,
+                dispatch.shifted(
+                    w,
+                    h,
+                    cfg.police.caption_offset_x,
+                    cfg.police.caption_offset_y,
+                ),
                 if cfg.police.show_caption {
                     cfg.police.display
                 } else {
                     ChannelDisplayMode::Off
                 },
-                cfg.police.caption_offset_x,
-                cfg.police.caption_offset_y,
+            ),
+            (
+                Channel::PoliceBoard,
+                board_base,
+                board_current,
+                if cfg.police.show_status_card || cfg.police.show_major_event_banner {
+                    cfg.police.display
+                } else {
+                    ChannelDisplayMode::Off
+                },
             ),
         ];
         let hits = candidates
             .into_iter()
-            .filter_map(|(channel, original, display, x, y)| {
-                let bounds = original.shifted(w, h, x, y);
+            .filter_map(|(channel, original, bounds, display)| {
                 if display == ChannelDisplayMode::Off
                     || !bounds.contains(pointer.x * w, pointer.y * h)
                 {
@@ -644,5 +823,127 @@ mod tests {
         assert!((updated.radio.offset_y + 0.10).abs() < 1e-5);
         assert_eq!(updated.music.offset_y, 0.0);
         assert_eq!(updated.police.caption_offset_y, 0.0);
+    }
+
+    #[test]
+    fn lyrics_auto_aligns_by_horizontal_zone_and_hugs_edges() {
+        let mut cfg = LeonidaConfig::default();
+        let default_vp = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        assert_eq!(default_vp.align, LyricsAlign::Right);
+
+        cfg.music.offset_x = -1.0;
+        let left_vp = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        assert_eq!(left_vp.align, LyricsAlign::Left);
+        assert!(left_vp.veil_left <= 0.01);
+        assert!((left_vp.panel_x - (left_vp.veil_left + left_vp.pad_x)).abs() < 1e-3);
+
+        cfg.music.offset_x = -0.36;
+        let center_vp = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        assert_eq!(center_vp.align, LyricsAlign::Center);
+    }
+
+    #[test]
+    fn lyrics_height_shrinks_for_few_lines_and_hugs_top_and_bottom_edges() {
+        let mut cfg = LeonidaConfig::default();
+        cfg.music.max_visible_lines = 1;
+        let one_line = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        cfg.music.max_visible_lines = 2;
+        let two_lines = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        cfg.music.max_visible_lines = 5;
+        let five_lines = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+
+        assert!(one_line.lyrics_h < two_lines.lyrics_h);
+        assert!(two_lines.lyrics_h < five_lines.lyrics_h);
+        assert!(one_line.bounds().bottom - one_line.bounds().top < 140.0);
+
+        cfg.music.max_visible_lines = 1;
+        cfg.music.offset_y = -1.0;
+        let top_vp = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        assert!(top_vp.veil_top <= 0.01);
+        assert!(top_vp.lyrics_y <= 15.0);
+
+        cfg.music.offset_y = 1.0;
+        let bot_vp = LyricsViewport::new(1920.0, 1080.0, 1.0, &cfg.music, false, true);
+        assert!((bot_vp.veil_bottom - 1080.0).abs() < 0.01);
+        assert!(1080.0 - (bot_vp.lyrics_y + bot_vp.lyrics_h) <= 15.0);
+    }
+
+    #[test]
+    fn police_board_drag_preserves_auto_flipped_start_resets_and_hides_when_disabled() {
+        let size = (1920.0, 1080.0);
+        let mut cfg = LeonidaConfig::default();
+        // Move lyrics to left so the default TopLeft police board auto-flips to TopRight.
+        cfg.music.offset_x = -0.8;
+        let lyrics_vp = LyricsViewport::new(size.0, size.1, 1.0, &cfg.music, false, true);
+        let eff = effective_police_anchor(
+            &cfg,
+            true,
+            (lyrics_vp.veil_left + lyrics_vp.veil_right) * 0.5,
+            size.0,
+        );
+        assert_eq!(eff, OverlayAnchor::TopRight);
+
+        let flipped_bounds = Bounds::default_police_board(size.0, size.1, 1.0, eff);
+        let grab_x = (flipped_bounds.left + flipped_bounds.right) * 0.5 / size.0;
+        let grab_y = (flipped_bounds.top + flipped_bounds.bottom) * 0.5 / size.1;
+
+        let mut editor = LayoutEditor::default();
+        assert_eq!(
+            editor.update_preview(&cfg, cursor(grab_x, grab_y, false), size),
+            Edit::Idle
+        );
+        assert_eq!(
+            editor.update_preview(&cfg, cursor(grab_x, grab_y, true), size),
+            Edit::Idle
+        );
+        let Edit::Save(placement) =
+            editor.update_preview(&cfg, cursor(grab_x, grab_y + 0.10, false), size)
+        else {
+            panic!("expected police board drag to save");
+        };
+        let mut moved = cfg.clone();
+        placement.apply(&mut moved);
+        // Should stay on the right side (no jump back to left) and shift down by ~0.10.
+        assert!(moved.police.card_offset_x > 0.5);
+        assert!(moved.police.card_offset_y > 0.15);
+        // Once manually positioned, moving lyrics back to right must not auto-flip the board.
+        moved.music.offset_x = 0.0;
+        assert_eq!(
+            effective_police_anchor(&moved, true, 1600.0, size.0),
+            moved.police.anchor
+        );
+
+        // Right-click resets card_offset back to (0, 0).
+        let moved_bounds = Bounds::police_board(size.0, size.1, 1.0, &moved, moved.police.anchor);
+        let rx = (moved_bounds.left + moved_bounds.right) * 0.5 / size.0;
+        let ry = (moved_bounds.top + moved_bounds.bottom) * 0.5 / size.1;
+        let mut reset_editor = LayoutEditor::default();
+        reset_editor.update_preview(&moved, cursor(rx, ry, false), size);
+        let Edit::Save(reset_place) = reset_editor.update_preview(
+            &moved,
+            Pointer {
+                x: rx,
+                y: ry,
+                left: false,
+                right: true,
+            },
+            size,
+        ) else {
+            panic!("expected right-click on police board to reset");
+        };
+        reset_place.apply(&mut moved);
+        assert_eq!(moved.police.card_offset_x, 0.0);
+        assert_eq!(moved.police.card_offset_y, 0.0);
+
+        // When both status card and event banner are off (captions-only mode), board is not hit-testable.
+        cfg.police.show_status_card = false;
+        cfg.police.show_major_event_banner = false;
+        let mut hidden_editor = LayoutEditor::default();
+        hidden_editor.update_preview(&cfg, cursor(grab_x, grab_y, false), size);
+        hidden_editor.update_preview(&cfg, cursor(grab_x, grab_y, true), size);
+        assert_eq!(
+            hidden_editor.update_preview(&cfg, cursor(grab_x, grab_y + 0.10, false), size),
+            Edit::Idle
+        );
     }
 }

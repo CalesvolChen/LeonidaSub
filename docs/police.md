@@ -53,7 +53,7 @@
 - 默认 30 秒没有新目击时，彩色信号会换成时钟。收到新的衣着或车辆描述不会让旧目击重新高亮。单位通报 20 秒后也换成时钟。重大事件横幅独立显示 6.5 秒（`major_event_duration_sec`）。
 - 设 `keep_intel_until_clear = false` 恢复定时清除。单条情报默认保留 45 秒（`fact_expire_sec`），整板无新情报 30 秒后收起（`status_idle_timeout_sec`），单位通报保留 20 秒（`deployment_duration_sec`）。保留情报时，前两项中较短的时限控制目击高亮，第三项控制单位高亮。
 - 消星后战术板立即清空，当前通报的余句按无星模式处理。升星时仍在排队的通报照常显示，已在无星时起播且仍无接收器的静默旧句不会补播。
-- `show_caption`、`show_status_card` 和 `show_major_event_banner` 各自控制字幕、状态板和事件提示。设 `display = "off"` 可关闭整个警频频道。
+- `show_caption`、`show_status_card` 和 `show_major_event_banner` 各自控制字幕、状态板和事件提示。同时关闭 `show_status_card` 和 `show_major_event_banner` 时仅保留警频字幕。战术板位置可通过 `card_offset_x` / `card_offset_y` 或按 **End** 进入布局预览拖动调整。设 `display = "off"` 可关闭整个警频频道。
 
 ## 识别路径
 

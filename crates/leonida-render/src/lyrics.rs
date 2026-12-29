@@ -8,6 +8,7 @@ use crate::hdr::DisplayColorInfo;
 use crate::text::{has_cjk, outline_color, solid_brush, TextAlign, TextEngine};
 use anyhow::Result;
 use leonida_core::config::{ChannelDisplayMode, MusicLyricsConfig};
+use leonida_core::placement::LyricsAlign;
 use leonida_core::snapshot::{LyricsLine, LyricsPanelState};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F};
@@ -143,6 +144,15 @@ pub fn solve_lyrics_layout(
     )
 }
 
+#[inline]
+pub(crate) fn lyrics_text_align(align: LyricsAlign) -> TextAlign {
+    match align {
+        LyricsAlign::Left => TextAlign::Left,
+        LyricsAlign::Center => TextAlign::Center,
+        LyricsAlign::Right => TextAlign::Right,
+    }
+}
+
 fn place_lines(
     items: &[LyricMeasureInput],
     anchor: usize,
@@ -164,38 +174,44 @@ fn place_lines(
         .unwrap_or(0);
 
     let anchor_h = items[anchor_pos].height.max(1.0);
-    let anchor_top = (viewport_h * 0.46) - anchor_h * 0.5;
     let singing = Some(items[anchor_pos].index) == active_index;
 
-    let mut tops = vec![0.0f32; items.len()];
-    tops[anchor_pos] = anchor_top;
+    let mut rel = vec![0.0f32; items.len()];
 
-    // Accumulate downward from anchor
     for i in (anchor_pos + 1)..items.len() {
         let gap = if singing && i - 1 == anchor_pos {
             active_gap
         } else {
             inactive_gap
         };
-        tops[i] = tops[i - 1] + items[i - 1].height.max(1.0) + gap;
+        rel[i] = rel[i - 1] + items[i - 1].height.max(1.0) + gap;
     }
 
-    // Accumulate upward from anchor
     for i in (0..anchor_pos).rev() {
         let gap = if singing && i + 1 == anchor_pos {
             active_gap
         } else {
             inactive_gap
         };
-        tops[i] = tops[i + 1] - gap - items[i].height.max(1.0);
+        rel[i] = rel[i + 1] - gap - items[i].height.max(1.0);
     }
+
+    let min_rel = rel[0];
+    let max_rel = rel[items.len() - 1] + items[items.len() - 1].height.max(1.0);
+    let block_h = max_rel - min_rel;
+    let ideal = (viewport_h * 0.46) - anchor_h * 0.5;
+    let anchor_top = if items.len() <= 2 && block_h <= viewport_h {
+        (viewport_h - block_h) * 0.5 - min_rel
+    } else {
+        ideal
+    };
 
     let edge_band = (viewport_h * 0.22).max(24.0);
     items
         .iter()
         .enumerate()
         .map(|(i, it)| {
-            let top = tops[i];
+            let top = anchor_top + rel[i];
             let h = it.height.max(1.0);
             let is_active = Some(it.index) == active_index;
             let dist = i.abs_diff(anchor_pos) + usize::from(!singing);
@@ -214,11 +230,12 @@ fn place_lines(
             };
             let top_fade = smooth(center_y / edge_band);
             let bot_fade = smooth((viewport_h - center_y) / edge_band);
-            let edge_fade = if is_active {
-                1.0
-            } else {
-                top_fade.min(bot_fade)
-            };
+            let edge_fade =
+                if is_active || (items.len() <= 2 && top >= -0.5 && top + h <= viewport_h + 0.5) {
+                    1.0
+                } else {
+                    top_fade.min(bot_fade)
+                };
 
             PlacedLyricLine {
                 index: it.index,
@@ -275,9 +292,10 @@ impl LyricsAnimator {
     }
 }
 
-const FLUSH_VEIL_STOPS: [(f32, f32); 4] = [(0.0, 0.0), (0.35, 0.05), (0.65, 0.13), (1.0, 0.24)];
+const RIGHT_FLUSH_VEIL_STOPS: [(f32, f32); 4] =
+    [(0.0, 0.0), (0.35, 0.05), (0.65, 0.13), (1.0, 0.24)];
 
-const FEATHERED_VEIL_STOPS: [(f32, f32); 5] = [
+const RIGHT_FEATHERED_VEIL_STOPS: [(f32, f32); 5] = [
     (0.0, 0.0),
     (0.35, 0.05),
     (0.65, 0.13),
@@ -285,38 +303,81 @@ const FEATHERED_VEIL_STOPS: [(f32, f32); 5] = [
     (1.0, 0.0),
 ];
 
+const LEFT_FLUSH_VEIL_STOPS: [(f32, f32); 4] =
+    [(0.0, 0.24), (0.35, 0.13), (0.65, 0.05), (1.0, 0.0)];
+
+const LEFT_FEATHERED_VEIL_STOPS: [(f32, f32); 5] = [
+    (0.0, 0.0),
+    (0.14, 0.24),
+    (0.35, 0.13),
+    (0.65, 0.05),
+    (1.0, 0.0),
+];
+
+const CENTER_VEIL_STOPS: [(f32, f32); 6] = [
+    (0.0, 0.0),
+    (0.12, 0.09),
+    (0.22, 0.20),
+    (0.78, 0.20),
+    (0.88, 0.09),
+    (1.0, 0.0),
+];
+
 #[inline]
-pub(crate) fn contrast_veil_should_feather_right(veil_right: f32, screen_w: f32) -> bool {
-    veil_right < screen_w - 1.0
+pub(crate) fn contrast_veil_feathers(
+    veil_left: f32,
+    veil_right: f32,
+    screen_w: f32,
+) -> (bool, bool) {
+    (veil_left > 1.0, veil_right < screen_w - 1.0)
 }
 
 #[inline]
-fn contrast_veil_stop_spec(feather_right: bool) -> &'static [(f32, f32)] {
-    if feather_right {
-        &FEATHERED_VEIL_STOPS
-    } else {
-        &FLUSH_VEIL_STOPS
+fn contrast_veil_stop_spec(
+    align: LyricsAlign,
+    feather_left: bool,
+    feather_right: bool,
+) -> &'static [(f32, f32)] {
+    match align {
+        LyricsAlign::Right => {
+            if feather_right {
+                &RIGHT_FEATHERED_VEIL_STOPS
+            } else {
+                &RIGHT_FLUSH_VEIL_STOPS
+            }
+        }
+        LyricsAlign::Left => {
+            if feather_left {
+                &LEFT_FEATHERED_VEIL_STOPS
+            } else {
+                &LEFT_FLUSH_VEIL_STOPS
+            }
+        }
+        LyricsAlign::Center => &CENTER_VEIL_STOPS,
     }
 }
 
-/// Draw the soft right-anchored contrast veil (no hard rectangular border).
+/// Draw the soft contrast veil adapted to the active lyrics alignment.
 pub fn draw_contrast_veil(
     ctx: &ID2D1DeviceContext,
     display: &DisplayColorInfo,
     rect: D2D_RECT_F,
     alpha: f32,
+    align: LyricsAlign,
+    feather_left: bool,
     feather_right: bool,
 ) -> Result<()> {
     if alpha <= 0.0 {
         return Ok(());
     }
-    let stops: Vec<D2D1_GRADIENT_STOP> = contrast_veil_stop_spec(feather_right)
-        .iter()
-        .map(|&(position, weight)| D2D1_GRADIENT_STOP {
-            position,
-            color: display.color(0.0, 0.0, 0.0, weight * alpha),
-        })
-        .collect();
+    let stops: Vec<D2D1_GRADIENT_STOP> =
+        contrast_veil_stop_spec(align, feather_left, feather_right)
+            .iter()
+            .map(|&(position, weight)| D2D1_GRADIENT_STOP {
+                position,
+                color: display.color(0.0, 0.0, 0.0, weight * alpha),
+            })
+            .collect();
     let rt: ID2D1RenderTarget = ctx.cast()?;
     let collection =
         unsafe { rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }?;
@@ -343,13 +404,14 @@ fn header_line(
     size: f32,
     width: f32,
     weight: DWRITE_FONT_WEIGHT,
+    align: TextAlign,
 ) -> Result<IDWriteTextLayout> {
     let family = if has_cjk(value) {
         text.ui_family()
     } else {
         text.english_family()
     };
-    let fmt = text.create_format(family, size, weight, false, TextAlign::Right, false, false)?;
+    let fmt = text.create_format(family, size, weight, false, align, false, false)?;
     let trimming = DWRITE_TRIMMING {
         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
         ..Default::default()
@@ -366,7 +428,7 @@ fn header_line(
     )
 }
 
-/// Draw song metadata header (title + artist + subtle divider) right-aligned inside `(x, y, w)`.
+/// Draw song metadata header (title + artist + subtle divider) aligned inside `(x, y, w)`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_lyrics_header(
     ctx: &ID2D1DeviceContext,
@@ -379,28 +441,33 @@ pub fn draw_lyrics_header(
     panel_w: f32,
     hud_scale: f32,
     alpha: f32,
+    align: LyricsAlign,
 ) -> Result<(f32, f32, f32)> {
     let main_font_px = 30.0 * hud_scale;
+    let text_align = lyrics_text_align(align);
     let mut meta_y = bottom_y;
 
-    // Divider at bottom of metadata block
     let div_w = 96.0 * hud_scale;
     let div_h = (1.0 * hud_scale).max(1.0);
     meta_y -= 10.0 * hud_scale;
+    let div_left = match align {
+        LyricsAlign::Left => x,
+        LyricsAlign::Center => x + (panel_w - div_w) * 0.5,
+        LyricsAlign::Right => x + panel_w - div_w,
+    };
     let div_brush = solid_brush(ctx, display.hex(0xFFFFFF, 0.18 * alpha))?;
     unsafe {
         ctx.FillRectangle(
             &D2D_RECT_F {
-                left: x + panel_w - div_w,
+                left: div_left,
                 top: meta_y,
-                right: x + panel_w,
+                right: div_left + div_w,
                 bottom: meta_y + div_h,
             },
             &div_brush,
         );
     }
 
-    // Artist
     if !artist.is_empty() {
         let artist_px = main_font_px * 0.5625;
         let layout = header_line(
@@ -409,6 +476,7 @@ pub fn draw_lyrics_header(
             artist_px,
             panel_w,
             TextEngine::weight_normal(),
+            text_align,
         )?;
         let (_, h) = TextEngine::measure_layout(&layout);
         meta_y -= h + 4.0 * hud_scale;
@@ -424,24 +492,41 @@ pub fn draw_lyrics_header(
         )?;
     }
 
-    // Track title (leave room on the left for the 4-bar GPU equalizer)
     let mut eq_anchor = (x, meta_y, main_font_px * 0.50);
     if !track_title.is_empty() {
         let title_px = main_font_px * 0.75;
         let eq_w = 22.0 * hud_scale;
         let eq_gap = 10.0 * hud_scale;
         let max_title_w = (panel_w - eq_w - eq_gap).max(80.0 * hud_scale);
+        let title_align = match align {
+            LyricsAlign::Right => TextAlign::Right,
+            LyricsAlign::Left | LyricsAlign::Center => TextAlign::Left,
+        };
         let layout = header_line(
             text,
             track_title,
             title_px,
             max_title_w,
             TextEngine::weight_medium(),
+            title_align,
         )?;
         let (tw, th) = TextEngine::measure_layout(&layout);
+        let measured_tw = tw.min(max_title_w);
         meta_y -= th + 3.0 * hud_scale;
 
-        let title_x = x + panel_w - max_title_w;
+        let (title_x, eq_x) = match align {
+            LyricsAlign::Right => (
+                x + panel_w - max_title_w,
+                (x + panel_w - measured_tw - eq_gap - eq_w).max(x),
+            ),
+            LyricsAlign::Left => (x + eq_w + eq_gap, x),
+            LyricsAlign::Center => {
+                let group_w = eq_w + eq_gap + measured_tw;
+                let eq_x = (x + (panel_w - group_w) * 0.5).max(x);
+                (eq_x + eq_w + eq_gap, eq_x)
+            }
+        };
+
         text.draw_outlined_layout(
             ctx,
             &layout,
@@ -453,12 +538,10 @@ pub fn draw_lyrics_header(
             0.0,
         )?;
 
-        let eq_x = (x + panel_w - tw.min(max_title_w) - eq_gap - eq_w).max(x);
         let eq_h = main_font_px * 0.50;
         let eq_bottom = meta_y + th * 0.85;
         eq_anchor = (eq_x, eq_bottom, eq_h);
 
-        // Draw 4 refined equalizer bars immediately to the left of the song title
         const BAR_LEVELS: [f32; 4] = [0.42, 0.92, 0.64, 0.78];
         let bar_w = (3.0 * hud_scale).max(1.5);
         let bar_step = 6.0 * hud_scale;
@@ -585,20 +668,23 @@ mod tests {
     #[test]
     fn long_title_uses_one_measured_header_line() -> Result<()> {
         let text = TextEngine::new(None, None, None)?;
-        for size in [5.0, 22.5, 45.0] {
-            let layout = header_line(
-                &text,
-                &"海岸\nMidnight ".repeat(50),
-                size,
-                160.0,
-                TextEngine::weight_medium(),
-            )?;
-            let mut metrics = Default::default();
-            unsafe {
-                layout.GetMetrics(&mut metrics)?;
+        for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+            for size in [5.0, 22.5, 45.0] {
+                let layout = header_line(
+                    &text,
+                    &"海岸\nMidnight ".repeat(50),
+                    size,
+                    160.0,
+                    TextEngine::weight_medium(),
+                    align,
+                )?;
+                let mut metrics = Default::default();
+                unsafe {
+                    layout.GetMetrics(&mut metrics)?;
+                }
+                assert_eq!(metrics.lineCount, 1);
+                assert!(metrics.width <= 160.0 && metrics.height > 0.0);
             }
-            assert_eq!(metrics.lineCount, 1);
-            assert!(metrics.width <= 160.0 && metrics.height > 0.0);
         }
         Ok(())
     }
@@ -652,16 +738,84 @@ mod tests {
     }
 
     #[test]
-    fn contrast_veil_feathers_right_edge_only_when_detached_from_screen_border() {
-        assert!(!contrast_veil_should_feather_right(1920.0, 1920.0));
-        assert!(!contrast_veil_should_feather_right(1919.5, 1920.0));
-        assert!(contrast_veil_should_feather_right(1880.0, 1920.0));
+    fn compact_one_and_two_line_layout_centers_cleanly_without_clipping_or_edge_fade() {
+        let one = solve_lyrics_layout(
+            &[LyricMeasureInput {
+                index: 5,
+                height: 76.0,
+            }],
+            5,
+            92.0,
+            LYRICS_ACTIVE_GAP_1080P,
+            LYRICS_INACTIVE_GAP_1080P,
+        );
+        assert_eq!(one.len(), 1);
+        assert!((one[0].top - 8.0).abs() < 1e-3);
+        assert!((one[0].bottom() - 84.0).abs() < 1e-3);
+        assert!((one[0].target_opacity - 1.0).abs() < 1e-6);
 
-        let flush = contrast_veil_stop_spec(false);
-        assert_eq!(flush.last().copied(), Some((1.0, 0.24)));
+        let two = solve_lyrics_layout(
+            &[
+                LyricMeasureInput {
+                    index: 5,
+                    height: 76.0,
+                },
+                LyricMeasureInput {
+                    index: 6,
+                    height: 38.0,
+                },
+            ],
+            5,
+            152.0,
+            LYRICS_ACTIVE_GAP_1080P,
+            LYRICS_INACTIVE_GAP_1080P,
+        );
+        assert_eq!(two.len(), 2);
+        let block_h = 76.0 + LYRICS_ACTIVE_GAP_1080P + 38.0;
+        let expected_top = (152.0 - block_h) * 0.5;
+        assert!((two[0].top - expected_top).abs() < 1e-3);
+        assert!(two[0].top >= 0.0 && two[1].bottom() <= 152.0);
+        assert!((two[0].target_opacity - 1.0).abs() < 1e-6);
+        assert!((two[1].target_opacity - 0.55).abs() < 1e-6);
+    }
 
-        let feathered = contrast_veil_stop_spec(true);
-        assert_eq!(feathered[feathered.len() - 2], (0.86, 0.24));
-        assert_eq!(feathered.last().copied(), Some((1.0, 0.0)));
+    #[test]
+    fn contrast_veil_feathers_and_stops_match_all_alignments() {
+        assert_eq!(contrast_veil_feathers(0.0, 1920.0, 1920.0), (false, false));
+        assert_eq!(contrast_veil_feathers(0.5, 1919.5, 1920.0), (false, false));
+        assert_eq!(contrast_veil_feathers(40.0, 1880.0, 1920.0), (true, true));
+        assert_eq!(contrast_veil_feathers(40.0, 1920.0, 1920.0), (true, false));
+        assert_eq!(contrast_veil_feathers(0.0, 1880.0, 1920.0), (false, true));
+
+        let right_flush = contrast_veil_stop_spec(LyricsAlign::Right, false, false);
+        assert_eq!(right_flush.first().copied(), Some((0.0, 0.0)));
+        assert_eq!(right_flush.last().copied(), Some((1.0, 0.24)));
+
+        let right_feathered = contrast_veil_stop_spec(LyricsAlign::Right, false, true);
+        assert_eq!(right_feathered[right_feathered.len() - 2], (0.86, 0.24));
+        assert_eq!(right_feathered.last().copied(), Some((1.0, 0.0)));
+
+        let left_flush = contrast_veil_stop_spec(LyricsAlign::Left, false, false);
+        assert_eq!(left_flush.first().copied(), Some((0.0, 0.24)));
+        assert_eq!(left_flush.last().copied(), Some((1.0, 0.0)));
+
+        let left_feathered = contrast_veil_stop_spec(LyricsAlign::Left, true, false);
+        assert_eq!(left_feathered.first().copied(), Some((0.0, 0.0)));
+        assert_eq!(left_feathered[1], (0.14, 0.24));
+        assert_eq!(left_feathered.last().copied(), Some((1.0, 0.0)));
+
+        let center = contrast_veil_stop_spec(LyricsAlign::Center, true, true);
+        assert_eq!(center.first().copied(), Some((0.0, 0.0)));
+        assert_eq!(center.last().copied(), Some((1.0, 0.0)));
+        for (a, b) in center.iter().zip(center.iter().rev()) {
+            assert!((a.0 + b.0 - 1.0).abs() < 1e-6);
+            assert!((a.1 - b.1).abs() < 1e-6);
+        }
+        assert!(center
+            .iter()
+            .any(|&(p, w)| (p - 0.22).abs() < 1e-6 && (w - 0.20).abs() < 1e-6));
+        assert!(center
+            .iter()
+            .any(|&(p, w)| (p - 0.78).abs() < 1e-6 && (w - 0.20).abs() < 1e-6));
     }
 }

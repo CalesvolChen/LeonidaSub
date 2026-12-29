@@ -16,11 +16,11 @@ Press `\` to open or close settings, even with subtitles hidden. **End** changes
 
 ## Appearance
 
-On [Appearance](assets/settings-en-appearance.png), choose the subtitle size for car radio and police dispatch. Pedestrian captions can use the same size and have their own scale control. You can also adjust the overall scale, outline, opacity and number of lyric lines, and show the song title and artist.
+On [Appearance](assets/settings-en-appearance.png), choose the subtitle size for car radio and police dispatch. Pedestrian captions can use the same size and have their own scale control. You can also adjust the overall scale, outline, opacity, number of lyric lines, song title and artist display, lyrics text size, and lyrics background opacity.
 
 ## Police
 
-On [Police](assets/settings-en-police.png), switch dispatch captions, the tactical board and the event banner on or off independently. **Caption trigger** controls which calls get captions.
+On [Police](assets/settings-en-police.png), switch dispatch captions, the tactical board and the event banner on or off independently. Turning off both **Tactical board** (`show_status_card`) and **Event banner** (`show_major_event_banner`) hides the police status box while keeping **Dispatch captions** (`show_caption`) visible. **Caption trigger** controls which calls get captions.
 
 | Mode | When captions appear |
 | --- | --- |
@@ -28,7 +28,7 @@ On [Police](assets/settings-en-police.png), switch dispatch captions, the tactic
 | When wanted `wanted_only` | Only while you have wanted stars. |
 | Always `always` | All recognized calls, including background calls you may not hear. |
 
-Choose the board position, banner duration and intel lifetime. **Keep until pursuit ends** retains reports until they change, are withdrawn or the pursuit ends. Turn it off to let reports expire on a timer. See [Police dispatch](police.en.md).
+Choose the board position (switching it clears any manual board offset), banner duration and intel lifetime. **Keep until pursuit ends** retains reports until they change, are withdrawn or the pursuit ends. Turn it off to let reports expire on a timer. See [Police dispatch](police.en.md).
 
 ## Advanced
 
@@ -50,11 +50,11 @@ Select **Restore defaults** and press **=** to reset all panel options and short
 
 ![Layout settings](assets/settings-en-layout.png)
 
-Close settings and press **End**, or choose **Layout → Layout preview**. Drag the radio, lyrics or police dispatch frame with the left mouse button. Release to save its position. Right-click a frame to return it to its default position. Exit with **End**, **Esc** or the controller’s **B** button. Switching away from the game cancels an unfinished drag.
+Close settings and press **End**, or choose **Layout → Layout preview**. Drag the radio, lyrics, police dispatch or police tactical board frame with the left mouse button. Release to save its position. Right-click a frame to return it to its default position. Exit with **End**, **Esc** or the controller’s **B** button. Switching away from the game cancels an unfinished drag.
 
-- **Layout** controls radio and lyrics placement, width, lyrics text size and background opacity. **Police** controls dispatch position and width. By default, dispatch follows the radio width.
+- **Layout** controls radio, lyrics and police tactical board (`card_offset_x` / `card_offset_y`) placement plus radio and lyrics width. Dragging lyrics aligns text left, center or right by horizontal position, and the lyrics box height adapts to `max_visible_lines` so 1–2 lines can sit flush at the top or bottom edge. **Police** controls dispatch caption position and width. By default, dispatch follows the radio width.
 - Position changes use a percentage of the screen dimensions. Negative values move left or up. If the pointer is unavailable, use **PgUp / PgDn** and **− / =**, or the D-pad. Use **LB / RB** to switch tabs.
-- Use a channel’s reset to restore its position and appearance. **Reset all layouts** restores all three channels without changing language, key bindings or subtitle data.
+- Use a channel’s reset to restore its position and appearance. **Reset all layouts** restores all four layout groups without changing language, key bindings or subtitle data.
 
 ## Editing the file
 
