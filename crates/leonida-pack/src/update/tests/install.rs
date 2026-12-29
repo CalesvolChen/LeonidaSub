@@ -59,6 +59,7 @@ const ASSETS: &[&str] = &[
     "leonidasub-pack.exe",
     "install-subtitles.bat",
     "update-leonidasub.bat",
+    "uninstall-leonidasub.bat",
     "LeonidaSub.example.toml",
     "LeonidaSub.toml",
     "README.md",
@@ -99,7 +100,7 @@ fn check_upgrade(zip: &[u8]) {
     for name in preserved {
         assert_eq!(fs::read(root.join(name)).unwrap(), b"custom", "{name}");
     }
-    for name in &ASSETS[..5] {
+    for name in &ASSETS[..6] {
         let data = fs::read(root.join(name)).unwrap();
         assert!(!data.is_empty() && !data.starts_with(b"old "), "{name}");
     }

@@ -192,6 +192,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut force = false;
     let mut json_out = false;
     let mut yes = false;
+    let mut purge = false;
     let mut req_langs: Vec<String> = Vec::new();
     let mut out_path: Option<PathBuf> = None;
 
@@ -207,16 +208,19 @@ pub fn run(args: &[String]) -> Result<()> {
                         .filter(|s| !s.is_empty()),
                 );
             }
-            ("install", "--yes" | "-y") => yes = true,
-            ("langs" | "verify-pack" | "discover" | "install" | "doctor" | "update", "--json") => {
-                json_out = true
-            }
+            ("install" | "uninstall", "--yes" | "-y") => yes = true,
+            (
+                "langs" | "verify-pack" | "discover" | "install" | "uninstall" | "doctor"
+                | "update",
+                "--json",
+            ) => json_out = true,
             ("diag", "--out") => {
                 let val = args.next().context("--out requires a file path")?;
                 out_path = Some(PathBuf::from(val));
             }
-            ("update", "--check") => check_only = true,
+            ("update" | "uninstall", "--check") => check_only = true,
             ("update", "--auto") => auto_mode = true,
+            ("uninstall", "--purge") => purge = true,
             (_, option) if option.starts_with('-') => bail!("unknown option for {command}: {arg}"),
             _ => paths.push(Path::new(arg)),
         }
@@ -256,6 +260,10 @@ pub fn run(args: &[String]) -> Result<()> {
             json_out,
             extract_npc_tracks_sqlite,
         ),
+        ("uninstall", []) => agent_cli::cmd_uninstall(None, purge, check_only, yes, json_out),
+        ("uninstall", [target]) => {
+            agent_cli::cmd_uninstall(Some(target), purge, check_only, yes, json_out)
+        }
         ("doctor", []) => agent_cli::cmd_doctor(None, json_out),
         ("doctor", [target]) => agent_cli::cmd_doctor(Some(target), json_out),
         ("diag", []) => agent_cli::cmd_diag(None, out_path.as_deref()),
@@ -309,6 +317,10 @@ fn print_usage() {
     println!("  install [target] [--yes] [--lang <l,...>] [--no-police] [--json]");
     println!(
         "                                                          Idempotent headless install / upgrade"
+    );
+    println!("  uninstall [target] [--purge] [--check] [--yes] [--json]");
+    println!(
+        "                                                          Remove LeonidaSub program files (--purge removes config & db)"
     );
     println!(
         "  doctor [target] [--json]                                Verify installation & subtitle database"

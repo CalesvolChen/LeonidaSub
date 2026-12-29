@@ -83,7 +83,7 @@ Run Setup v0.2.0 or later again and choose your active ViceHook folder. Setup fo
 - **Install or update** checks the subtitle library and reuses a complete copy. Use this when a channel is missing.
 - **Repair offline** restores missing or outdated program files from the EXE, even if the configuration cannot be parsed. It never downloads subtitles or changes your TOML. If you edited program files, review the list. **Save changes and repair** keeps those exact files under `LeonidaSub/recovered-*/` before restoring the packaged versions.
 - **Export diagnostics** writes a sanitized `LeonidaSub.diag.txt` (also available via `leonidasub-pack diag`).
-- **Uninstall** removes verified program files and the installation record. Settings, subtitle databases, logs, saved edits, ViceHook and other mods stay in place. A modified ASI stays in the mods directory and can still load. Move it out of the folder if you want to disable it.
+- **Uninstall** removes verified program files and the installation record (`LeonidaSub.install.json`). By default, settings (`LeonidaSub.toml`), subtitle databases (`LeonidaSub/db/`), logs, saved edits, ViceHook, and other mods stay in place; pass `--purge` on CLI or Setup to also delete `LeonidaSub.toml` and `LeonidaSub/db/`. On native `PengVIn`, uninstall also removes the `leonidasub` entry from `.pengvin/state.toml`. Pure `VISE` `plugins/` directories are supported. A modified ASI stays in the mods directory and can still load—move it out if you want to disable it. On Windows manual ZIP installs, double-click `uninstall-leonidasub.bat` in the plugin folder.
 
 ## Linux, Steam Deck, macOS, and headless CLI
 
@@ -105,8 +105,17 @@ leonidasub-pack langs ./LeonidaSub/db --json
 leonidasub-pack verify-pack ./pack.ko.zip --json
 leonidasub-pack update --check --json
 leonidasub-pack update --json
+leonidasub-pack uninstall [target] [--purge] [--check] [--yes] [--json]
 leonidasub-pack diag --out LeonidaSub.diag.txt
 ```
+
+To uninstall via `install.sh` on Linux, Steam Deck, or macOS (append `--purge` to also remove `LeonidaSub.toml` and `LeonidaSub/db/`):
+
+```bash
+curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/install.sh | sh -s -- --uninstall [--purge] [--check] [--yes]
+```
+
+Native `PengVIn` uninstall removes the `leonidasub` entry from `.pengvin/state.toml`, and pure `VISE` `plugins/` directories are supported.
 
 On Windows (`.asi`) and native Linux `PengVIn` (`.so`), the plugin also runs `leonidasub-pack update <mods_dir> --auto --json` in the background after startup (throttled to once every 6 hours, configurable via `[general] auto_update = "auto" | "notify_only" | "off"` or `LEONIDASUB_DISABLE_AUTO_UPDATE=1`, and manually triggerable from `\` → **Advanced** → **Check updates** or `PengVIn` mod settings). Live updates verify `SHA256SUMS.txt`, rename locked in-use binaries to `.old_*` (cleaned up automatically on the next startup), refresh installed community language packs when upstream SHA-256 digests change, and leave `LeonidaSub.toml`, the base `db/`, and `.off` / `.disabled` toggles untouched.
 
@@ -127,8 +136,9 @@ setup=target/dist/LeonidaSub-Setup-windows-x64.exe
 "$setup" --silent --repair --dir 'D:/Larp/mods' --report repaired.json
 "$setup" --check --uninstall --dir 'D:/Larp/mods' --report remove-plan.json
 "$setup" --silent --uninstall --dir 'D:/Larp/mods' --report removed.json
+"$setup" --silent --uninstall --dir 'D:/Larp/mods' --purge --report removed-purge.json
 ```
 
-Maintenance commands require `--dir` and do not take `--db`. Read the `custom` list before adding `--save-changes` to `--repair`. The `saved` field gives the recovery directory. Maintenance reports include the previous and packaged plugin hashes. If ViceHook was removed first, use `--uninstall` with the exact directory containing `LeonidaSub.install.json`.
+Maintenance commands require `--dir` and do not take `--db`. Add `--purge` to `--uninstall` to also delete `LeonidaSub.toml` and `LeonidaSub/db/`. Read the `custom` list before adding `--save-changes` to `--repair`. The `saved` field gives the recovery directory. Maintenance reports include the previous and packaged plugin hashes. If ViceHook was removed first, use `--uninstall` with the exact directory containing `LeonidaSub.install.json` (pure `VISE` `plugins/` directories are supported).
 
 Use a new report filename each time. `--check` performs discovery and library checks without installing. `--silent` installs to the selected directory, or to the single detected destination when `--dir` is omitted. Omit `--db` to allow reuse, offline extraction or automatic download. A manually selected library must pass validation. Reports include the selected paths, action (`reuse`, `extract` or `fetch`) and available track counts in music, radio, pedestrian and police order. Exit status 1 indicates failure. Reports contain local paths and should stay private.

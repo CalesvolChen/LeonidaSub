@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` için sistem arayüz dili düzeltmesi (#20), 1–2 satır için dinamik kompakt yükseklikle otomatik hizalanan şarkı sözleri (sol/orta/sağ) (#18) ve **End** önizlemesinde radyo, şarkı sözü ve sevk çerçeveleriyle birlikte sürüklenebilir polis taktik panosu (#18, #19). [Yerleşim ayarları](../settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` için sistem arayüz dili düzeltmesi (#20), 1–2 satır için dinamik kompakt yükseklikle otomatik hizalanan şarkı sözleri (sol/orta/sağ) (#18), **End** önizlemesinde radyo, şarkı sözü ve sevk çerçeveleriyle birlikte sürüklenebilir polis taktik panosu (#18, #19) ve çapraz platform kaldırma desteği (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [Yerleşim ayarları](../settings.md#layout)
 
 GTA VI varsayılan olarak yalnızca ana hikâye diyaloglarını ve ara sahneleri altyazılar; araç radyosu sunucuları ile haber bültenleri, yüzlerce şarkının sözleri, yanından geçtiğiniz sokak sohbetleri ve kovalamaca sırasındaki polis telsizi konuşmaları altyazısız kalır.
 

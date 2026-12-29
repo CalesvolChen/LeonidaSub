@@ -449,7 +449,7 @@ mod win_ui {
     }
 
     fn maintenance(target: &Installation, op: Maintenance) -> Result<bool> {
-        let plan = install::maintain(target, op, true, false)?;
+        let plan = install::maintain(target, op, true, false, false)?;
         let custom = plan
             .get("custom")
             .and_then(|v| v.as_array())
@@ -495,12 +495,20 @@ mod win_ui {
         if dialog(title, &body, &[msg(Message::Back), button], None)? != Some(1) {
             return Ok(false);
         }
-        let result = install::maintain(target, op, false, repair && !custom.is_empty())?;
-        let mut detail = tr(
-            "配置与字幕库已保留。",
-            "Your settings and subtitles were preserved.",
-        )
-        .to_owned();
+        let result = install::maintain(target, op, false, repair && !custom.is_empty(), false)?;
+        let mut detail = if repair {
+            tr(
+                "配置与字幕库已保留。",
+                "Your settings and subtitles were preserved.",
+            )
+            .to_owned()
+        } else {
+            tr(
+                "已保留配置文件（LeonidaSub.toml）与字幕库（LeonidaSub/db），如需释放空间可手动删除或使用 --uninstall --purge。",
+                "Your settings (LeonidaSub.toml) and subtitle library (LeonidaSub/db) were preserved. Delete them manually or run --uninstall --purge to free space.",
+            )
+            .to_owned()
+        };
         if let Some(path) = result["saved"].as_str() {
             detail.push_str(tr("\n原文件保存在\n", "\nOriginal files saved in\n"));
             detail.push_str(path);
@@ -692,11 +700,17 @@ mod win_ui {
 #[cfg(not(windows))]
 mod unix_ui {
     use super::*;
-    use crate::library;
+    use crate::{install, library};
     use std::io::{self, Write};
     use std::process::Command;
 
-    #[cfg(not(target_os = "macos"))]
+    enum UnixAction {
+        Install,
+        Uninstall { purge: bool },
+        Cancel,
+    }
+
+    #[cfg(target_os = "linux")]
     fn has_cmd(name: &str) -> bool {
         Command::new("which")
             .arg(name)
@@ -741,7 +755,86 @@ mod unix_ui {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = (title, text, has_cmd);
+            let _ = (title, text);
+            None
+        }
+    }
+
+    fn gui_choose_installed(title: &str, text: &str) -> Option<UnixAction> {
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "button returned of (display dialog {text:?} with title {title:?} buttons {{\"Cancel\", \"Uninstall\", \"Install\"}} default button \"Install\")"
+            );
+            let out = Command::new("osascript")
+                .args(["-e", &script])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return Some(UnixAction::Cancel);
+            }
+            let choice = String::from_utf8_lossy(&out.stdout);
+            Some(match choice.trim() {
+                "Install" => UnixAction::Install,
+                "Uninstall" => UnixAction::Uninstall { purge: false },
+                _ => UnixAction::Cancel,
+            })
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if std::env::var_os("DISPLAY").is_none()
+                && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            {
+                return None;
+            }
+            if has_cmd("zenity") {
+                let out = Command::new("zenity")
+                    .args([
+                        "--question",
+                        "--title",
+                        title,
+                        "--text",
+                        text,
+                        "--ok-label=Install/Update",
+                        "--cancel-label=Cancel",
+                        "--extra-button=Uninstall",
+                    ])
+                    .output()
+                    .ok()?;
+                if out.status.success() {
+                    return Some(UnixAction::Install);
+                }
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if stdout.trim() == "Uninstall" {
+                    return Some(UnixAction::Uninstall { purge: false });
+                }
+                return Some(UnixAction::Cancel);
+            }
+            if has_cmd("kdialog") {
+                let status = Command::new("kdialog")
+                    .args([
+                        "--title",
+                        title,
+                        "--yesnocancel",
+                        text,
+                        "--yes-label",
+                        "Install/Update",
+                        "--no-label",
+                        "Uninstall",
+                    ])
+                    .status()
+                    .ok()?;
+                return Some(match status.code() {
+                    Some(0) => UnixAction::Install,
+                    Some(1) => UnixAction::Uninstall { purge: false },
+                    _ => UnixAction::Cancel,
+                });
+            }
+            None
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (title, text);
             None
         }
     }
@@ -765,29 +858,86 @@ mod unix_ui {
                 )
             );
         };
-        let plan = library::plan(&target, None)?;
-        let summary = format!(
-            "LeonidaSub {}\nMods: {}\nLibrary: {}",
-            crate::VERSION,
-            target.mods.display(),
-            plan.db.display()
-        );
-        let proceed = match gui_confirm(msg(Message::SetupWindowTitle), &summary) {
-            Some(ans) => ans,
-            None => {
-                println!("{summary}");
-                print!("{} [Y/n] ", msg(Message::SetupProceedPrompt));
-                io::stdout().flush()?;
-                let mut input = String::new();
-                io::stdin().read_line(&mut input)?;
-                let trimmed = input.trim();
-                trimmed.is_empty()
-                    || trimmed.eq_ignore_ascii_case("y")
-                    || trimmed.eq_ignore_ascii_case("yes")
+        if install::detected(&target.mods) {
+            let mut summary = format!(
+                "LeonidaSub {}\nMods: {}",
+                crate::VERSION,
+                target.mods.display()
+            );
+            if let Ok(plan) = library::plan(&target, None) {
+                summary.push_str(&format!("\nLibrary: {}", plan.db.display()));
             }
-        };
-        if !proceed {
-            return Ok(());
+            let action = match gui_choose_installed(msg(Message::SetupWindowTitle), &summary) {
+                Some(choice) => choice,
+                None => {
+                    println!("{summary}");
+                    println!(
+                        "[1] {}\n[2] {}\n[3] {}\n[0] {}",
+                        tr("安装 / 更新", "Install / Update"),
+                        tr(
+                            "仅卸载程序（保留配置与字幕库）",
+                            "Uninstall (keep settings & DB)"
+                        ),
+                        tr(
+                            "彻底卸载（同时删除配置与字幕库）",
+                            "Uninstall & delete settings + DB"
+                        ),
+                        tr("取消", "Cancel"),
+                    );
+                    print!("{} [1/2/3/0] ", tr("请选择", "Select"));
+                    io::stdout().flush()?;
+                    let mut input = String::new();
+                    io::stdin().read_line(&mut input)?;
+                    match input.trim() {
+                        "1" => UnixAction::Install,
+                        "2" => UnixAction::Uninstall { purge: false },
+                        "3" => UnixAction::Uninstall { purge: true },
+                        _ => UnixAction::Cancel,
+                    }
+                }
+            };
+            match action {
+                UnixAction::Cancel => return Ok(()),
+                UnixAction::Uninstall { purge } => {
+                    let mut args = vec![
+                        "uninstall".to_string(),
+                        target.mods.to_string_lossy().into_owned(),
+                        "--yes".to_string(),
+                    ];
+                    if purge {
+                        args.push("--purge".to_string());
+                    }
+                    leonida_pack::run(&args)?;
+                    println!("{}", msg(Message::SetupUninstallComplete));
+                    return Ok(());
+                }
+                UnixAction::Install => {}
+            }
+        } else {
+            let plan = library::plan(&target, None)?;
+            let summary = format!(
+                "LeonidaSub {}\nMods: {}\nLibrary: {}",
+                crate::VERSION,
+                target.mods.display(),
+                plan.db.display()
+            );
+            let proceed = match gui_confirm(msg(Message::SetupWindowTitle), &summary) {
+                Some(ans) => ans,
+                None => {
+                    println!("{summary}");
+                    print!("{} [Y/n] ", msg(Message::SetupProceedPrompt));
+                    io::stdout().flush()?;
+                    let mut input = String::new();
+                    io::stdin().read_line(&mut input)?;
+                    let trimmed = input.trim();
+                    trimmed.is_empty()
+                        || trimmed.eq_ignore_ascii_case("y")
+                        || trimmed.eq_ignore_ascii_case("yes")
+                }
+            };
+            if !proceed {
+                return Ok(());
+            }
         }
         let mut args = vec![
             "install".to_string(),

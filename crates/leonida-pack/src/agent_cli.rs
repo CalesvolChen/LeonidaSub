@@ -1,7 +1,7 @@
 use crate::{
     discovery::{
-        self, enable_pengvin_mod, ensure_vicehook_in_frame, resolve_plugin_dest, Installation,
-        RuntimeKind, PENGVIN_LIBRARY, PENGVIN_MOD_ID,
+        self, disable_pengvin_mod, enable_pengvin_mod, ensure_vicehook_in_frame,
+        resolve_plugin_dest, Installation, RuntimeKind, PENGVIN_LIBRARY, PENGVIN_MOD_ID,
     },
     fetch, index_radio, langs,
 };
@@ -572,6 +572,467 @@ fn cmd_install_with_io(
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+pub struct UninstallOutput {
+    pub ok: bool,
+    pub mods: PathBuf,
+    pub kind: RuntimeKind,
+    pub check_only: bool,
+    pub purge: bool,
+    pub removed: Vec<String>,
+    pub custom: Vec<String>,
+    pub preserved: Vec<String>,
+    pub pengvin_disabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferred_self: Option<PathBuf>,
+}
+
+struct StageDir {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl StageDir {
+    fn create_in(parent: &Path) -> Result<Self> {
+        let pid = std::process::id();
+        for attempt in 0..32u32 {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let path = parent.join(format!(".LeonidaSub-uninstall-{pid}-{stamp}-{attempt}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path, keep: false }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        bail!(
+            "failed to create uninstall staging directory in {}",
+            parent.display()
+        )
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn keep(mut self) -> PathBuf {
+        self.keep = true;
+        self.path.clone()
+    }
+}
+
+impl Drop for StageDir {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn resolve_uninstall_target(explicit: Option<&Path>) -> Result<Installation> {
+    let discover_err = match discovery::discover(explicit) {
+        Ok(mut found) => {
+            if found.len() == 1 {
+                return Ok(found.remove(0));
+            }
+            if found.len() > 1 {
+                bail!(
+                    "multiple installations found ({}); pass an explicit target directory",
+                    found
+                        .iter()
+                        .map(|i| i.mods.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            None
+        }
+        Err(err) => Some(err),
+    };
+
+    let Some(path) = explicit else {
+        if let Some(err) = discover_err {
+            return Err(err.into());
+        }
+        bail!("no supported installation found; pass an explicit target directory");
+    };
+
+    if let Ok(Some(inst)) = discovery::orphan(path) {
+        return Ok(inst);
+    }
+
+    let abs_path = std::path::absolute(path)?;
+    if discovery::regular(&abs_path, true) {
+        let has_pengvin =
+            discovery::regular(&abs_path.join(PENGVIN_MOD_ID).join(PENGVIN_LIBRARY), false)
+                || discovery::regular(&abs_path.join(".pengvin").join("state.toml"), false);
+        let has_plugins_asi = [
+            "plugins/LeonidaSub.asi",
+            "plugins/LeonidaSub.asi.off",
+            "plugins/LeonidaSub.asi.disabled",
+            "plugins/.disabled/LeonidaSub.asi",
+        ]
+        .iter()
+        .any(|rel| discovery::regular(&abs_path.join(rel), false));
+        let has_artifact = has_pengvin
+            || has_plugins_asi
+            || [
+                "LeonidaSub.asi",
+                "LeonidaSub.asi.off",
+                "LeonidaSub.asi.disabled",
+                ".disabled/LeonidaSub.asi",
+                crate::program::RECEIPT,
+                "LeonidaSub.toml",
+            ]
+            .iter()
+            .any(|rel| discovery::regular(&abs_path.join(rel), false))
+            || discovery::regular(&abs_path.join("LeonidaSub").join("db"), true);
+
+        if has_artifact {
+            let kind = if has_pengvin {
+                RuntimeKind::PengVIn
+            } else if has_plugins_asi || discovery::is_pure_vise_dir(&abs_path) {
+                RuntimeKind::VisePure
+            } else {
+                RuntimeKind::ViceHook
+            };
+            return Ok(Installation {
+                game: discovery::associated_game(&abs_path),
+                mods: abs_path,
+                kind,
+                launcher: None,
+                hints: Vec::new(),
+            });
+        }
+    }
+
+    if let Some(err) = discover_err {
+        return Err(err.into());
+    }
+    bail!("no LeonidaSub installation found in {}", path.display())
+}
+
+const UNINSTALL_METADATA_FILES: &[&str] = &[
+    "install-subtitles.bat",
+    "update-leonidasub.bat",
+    "uninstall-leonidasub.bat",
+    "LeonidaSub.example.toml",
+    "LeonidaSub/LICENSE",
+    "LeonidaSub/NOTICE.md",
+    "LeonidaSub/THIRD-PARTY-LICENSES.txt",
+    "leonidasub/mod.toml",
+];
+
+fn is_leonida_old_backup(file_name: &str) -> bool {
+    let Some((prefix, _)) = file_name.split_once(".old_") else {
+        return false;
+    };
+    matches!(
+        prefix.to_ascii_lowercase().as_str(),
+        "leonidasub.asi"
+            | "leonidasub.asi.off"
+            | "leonidasub.asi.disabled"
+            | "leonidasub-pack.exe"
+            | "leonidasub-pack"
+            | "libleonidasub_pengvin.so"
+            | "mod.toml"
+            | "install-subtitles.bat"
+            | "update-leonidasub.bat"
+            | "uninstall-leonidasub.bat"
+            | "leonidasub.example.toml"
+            | "leonidasub.install.json"
+    )
+}
+
+pub fn cmd_uninstall(
+    explicit: Option<&Path>,
+    purge: bool,
+    check_only: bool,
+    _yes: bool,
+    json_out: bool,
+) -> Result<()> {
+    let current_exe = env::current_exe().ok();
+    let mut stdout = io::stdout().lock();
+    cmd_uninstall_with_io(
+        explicit,
+        current_exe.as_deref(),
+        purge,
+        check_only,
+        json_out,
+        &mut stdout,
+    )?;
+    Ok(())
+}
+
+fn cmd_uninstall_with_io(
+    explicit: Option<&Path>,
+    current_exe: Option<&Path>,
+    purge: bool,
+    check_only: bool,
+    json_out: bool,
+    out_writer: &mut dyn Write,
+) -> Result<UninstallOutput> {
+    let target = resolve_uninstall_target(explicit)?;
+    let _lock = if check_only {
+        None
+    } else {
+        ensure!(
+            !discovery::running(&target),
+            "game is currently running; close it before uninstalling"
+        );
+        Some(crate::program::lock(&target.mods)?)
+    };
+
+    let snapshot = crate::program::Snapshot::read(&target.mods)?;
+    let mut custom: Vec<String> = Vec::new();
+    let mut custom_paths: Vec<PathBuf> = Vec::new();
+    let mut remove_items: Vec<(String, PathBuf)> = Vec::new();
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut deferred_self: Option<PathBuf> = None;
+
+    #[cfg(not(windows))]
+    let _ = current_exe;
+
+    let mut add_remove = |label: String, path: PathBuf, custom_paths: &[PathBuf]| {
+        if custom_paths.iter().any(|cp| same_file_path(cp, &path)) {
+            return;
+        }
+        if remove_items
+            .iter()
+            .any(|(_, existing)| same_file_path(existing, &path))
+        {
+            return;
+        }
+        #[cfg(windows)]
+        if current_exe.is_some_and(|exe| same_file_path(exe, &path)) {
+            deferred_self = Some(path);
+            return;
+        }
+        remove_items.push((label, path));
+    };
+
+    let resolve_key_path = |key: &str| -> PathBuf {
+        if key == "LeonidaSub.asi" {
+            crate::program::plugin_dest_for_mods(&target.mods)
+        } else {
+            target.mods.join(key)
+        }
+    };
+
+    if snapshot.version.is_some() {
+        for key in snapshot.files.keys() {
+            let path = resolve_key_path(key);
+            if !snapshot.changed(key, None) || UNINSTALL_METADATA_FILES.contains(&key.as_str()) {
+                add_remove(key.clone(), path, &custom_paths);
+            } else {
+                custom.push(key.clone());
+                custom_paths.push(path);
+            }
+        }
+    } else {
+        for key in snapshot.files.keys() {
+            let path = resolve_key_path(key);
+            add_remove(key.clone(), path, &custom_paths);
+        }
+        for rel in [
+            "LeonidaSub.asi",
+            "plugins/LeonidaSub.asi",
+            "leonidasub/libleonidasub_pengvin.so",
+            "libleonidasub_pengvin.so",
+            "leonidasub/leonidasub-pack",
+            "leonidasub-pack",
+            "leonidasub-pack.exe",
+        ] {
+            let path = target.mods.join(rel);
+            if discovery::regular(&path, false) {
+                add_remove(rel.to_string(), path, &custom_paths);
+            }
+        }
+    }
+
+    for &name in UNINSTALL_METADATA_FILES {
+        let path = target.mods.join(name);
+        if discovery::regular(&path, false) {
+            add_remove(name.to_string(), path, &custom_paths);
+        }
+    }
+
+    for &name in &[
+        "LeonidaSub.asi.off",
+        "LeonidaSub.asi.disabled",
+        ".disabled/LeonidaSub.asi",
+        "plugins/LeonidaSub.asi.off",
+        "plugins/LeonidaSub.asi.disabled",
+        "plugins/.disabled/LeonidaSub.asi",
+    ] {
+        let path = target.mods.join(name);
+        if discovery::regular(&path, false) {
+            add_remove(name.to_string(), path, &custom_paths);
+        }
+    }
+
+    for (prefix, dir) in [
+        ("", target.mods.clone()),
+        ("plugins/", target.mods.join("plugins")),
+        ("leonidasub/", target.mods.join(PENGVIN_MOD_ID)),
+    ] {
+        if !discovery::regular(&dir, true) {
+            continue;
+        }
+        for entry in fs::read_dir(&dir)?.flatten() {
+            let path = entry.path();
+            if !discovery::regular(&path, false) {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if is_leonida_old_backup(&file_name) {
+                add_remove(format!("{prefix}{file_name}"), path, &custom_paths);
+            }
+        }
+    }
+
+    let receipt_path = target.mods.join(crate::program::RECEIPT);
+    if discovery::regular(&receipt_path, false) {
+        add_remove(
+            crate::program::RECEIPT.to_string(),
+            receipt_path,
+            &custom_paths,
+        );
+    }
+
+    let mut preserved: Vec<String> = Vec::new();
+    if purge {
+        for &name in &[
+            "LeonidaSub.toml",
+            "LeonidaSub.probe.log",
+            "LeonidaSub.diag.txt",
+        ] {
+            let path = target.mods.join(name);
+            if discovery::regular(&path, false) {
+                add_remove(name.to_string(), path, &custom_paths);
+            }
+        }
+        let db_dir = target.mods.join("LeonidaSub").join("db");
+        if discovery::regular(&db_dir, true) {
+            add_remove("LeonidaSub/db".to_string(), db_dir, &custom_paths);
+        }
+        let owned_dir = target.mods.join("LeonidaSub");
+        if discovery::regular(&owned_dir, true) {
+            for entry in fs::read_dir(&owned_dir)?.flatten() {
+                let path = entry.path();
+                if !discovery::regular(&path, true) {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with("backup-") || name.starts_with("recovered-") {
+                    add_remove(format!("LeonidaSub/{name}"), path, &custom_paths);
+                }
+            }
+        }
+    } else {
+        if target.mods.join("LeonidaSub.toml").exists() {
+            preserved.push("LeonidaSub.toml".to_string());
+        }
+        if target.mods.join("LeonidaSub").join("db").exists() {
+            preserved.push("LeonidaSub/db".to_string());
+        }
+    }
+
+    let mut pengvin_disabled = false;
+    if !check_only {
+        if !remove_items.is_empty() {
+            let stage = StageDir::create_in(&target.mods)?;
+            let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+            for (_, from) in &remove_items {
+                let to = stage.path().join(done.len().to_string());
+                if let Err(err) = fs::rename(from, &to) {
+                    let mut failed = false;
+                    for (saved, original) in done.into_iter().rev() {
+                        failed |= fs::rename(saved, original).is_err();
+                    }
+                    if failed {
+                        bail!(
+                            "uninstall rollback failed; original files preserved in {}",
+                            stage.keep().display()
+                        );
+                    }
+                    return Err(err).with_context(|| {
+                        format!(
+                            "close the game and updater before uninstalling {}",
+                            from.display()
+                        )
+                    });
+                }
+                done.push((to, from.clone()));
+            }
+        }
+        if target.kind == RuntimeKind::PengVIn
+            || discovery::regular(&target.mods.join(".pengvin").join("state.toml"), false)
+        {
+            pengvin_disabled = disable_pengvin_mod(&target.mods)?;
+        }
+        let _ = fs::remove_dir(target.mods.join(PENGVIN_MOD_ID));
+        let _ = fs::remove_dir(target.mods.join("LeonidaSub"));
+        let _ = fs::remove_dir(target.mods.join(".disabled"));
+        let _ = fs::remove_dir(target.mods.join("plugins").join(".disabled"));
+    }
+
+    let out = UninstallOutput {
+        ok: true,
+        mods: target.mods,
+        kind: target.kind,
+        check_only,
+        purge,
+        removed: remove_items.into_iter().map(|(label, _)| label).collect(),
+        custom,
+        preserved,
+        pengvin_disabled,
+        deferred_self,
+    };
+
+    if json_out {
+        writeln!(out_writer, "{}", serde_json::to_string_pretty(&out)?)?;
+    } else {
+        let verb = if out.check_only {
+            "Would remove"
+        } else {
+            "Uninstalled"
+        };
+        writeln!(
+            out_writer,
+            "{verb} LeonidaSub from {} ({:?})",
+            out.mods.display(),
+            out.kind
+        )?;
+        if !out.removed.is_empty() {
+            writeln!(out_writer, "  removed: {}", out.removed.join(", "))?;
+        }
+        if out.pengvin_disabled {
+            writeln!(out_writer, "  pengvin: disabled leonidasub in state.toml")?;
+        }
+        if !out.custom.is_empty() {
+            writeln!(out_writer, "  custom (kept): {}", out.custom.join(", "))?;
+        }
+        if !out.preserved.is_empty() {
+            writeln!(
+                out_writer,
+                "  preserved: {} (pass --purge to remove)",
+                out.preserved.join(", ")
+            )?;
+        }
+        if let Some(ref self_path) = out.deferred_self {
+            writeln!(
+                out_writer,
+                "  note: {} is currently running; run uninstall-leonidasub.bat or delete it manually",
+                self_path.display()
+            )?;
+        }
+    }
+
+    Ok(out)
+}
+
 pub fn build_diagnostic_text(target: Option<&Installation>) -> String {
     let mut input = DiagnosticReportInput {
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -812,5 +1273,190 @@ mod tests {
             captured.iter().any(|l| l.starts_with("Verified in ")),
             "{captured:?}"
         );
+    }
+
+    #[test]
+    fn uninstall_vicehook_default_preserves_user_data_and_purge_removes_it() {
+        let dir = tempdir().unwrap();
+        let mods = dir.path().join("mods");
+        fs::create_dir_all(mods.join("LeonidaSub/db/music")).unwrap();
+        fs::create_dir_all(mods.join("LeonidaSub/backup-1")).unwrap();
+        fs::write(mods.join("ViceHook.dll"), b"hook").unwrap();
+        fs::write(mods.join("ViceHook.ini"), b"[overlay]\nin_frame=1\n").unwrap();
+        fs::write(mods.join("other.asi"), b"other-mod").unwrap();
+        fs::write(mods.join("LeonidaSub.asi"), b"asi-bin").unwrap();
+        fs::write(mods.join("uninstall-leonidasub.bat"), b"@echo off\n").unwrap();
+        fs::write(mods.join("LeonidaSub.toml"), b"[general]\n").unwrap();
+        fs::write(mods.join("LeonidaSub.probe.log"), b"probe\n").unwrap();
+        fs::write(mods.join("LeonidaSub/db/music/tracks.sqlite"), b"db").unwrap();
+        fs::write(mods.join("LeonidaSub/backup-1/LeonidaSub.toml"), b"bak").unwrap();
+
+        let files = crate::program::Files::from([(
+            "LeonidaSub.asi".to_string(),
+            crate::program::digest(&mods.join("LeonidaSub.asi")).unwrap(),
+        )]);
+        fs::write(
+            mods.join(crate::program::RECEIPT),
+            crate::program::receipt("1.2.1", &files).unwrap(),
+        )
+        .unwrap();
+
+        let mut out_buf = Vec::new();
+        let res =
+            cmd_uninstall_with_io(Some(&mods), None, false, false, false, &mut out_buf).unwrap();
+        assert!(res.ok);
+        assert!(!mods.join("LeonidaSub.asi").exists());
+        assert!(!mods.join("uninstall-leonidasub.bat").exists());
+        assert!(!mods.join(crate::program::RECEIPT).exists());
+        assert!(mods.join("LeonidaSub.toml").is_file());
+        assert!(mods.join("LeonidaSub/db/music/tracks.sqlite").is_file());
+        assert!(mods.join("ViceHook.dll").is_file());
+        assert!(mods.join("ViceHook.ini").is_file());
+        assert!(mods.join("other.asi").is_file());
+        assert!(res.preserved.contains(&"LeonidaSub.toml".to_string()));
+        assert!(res.preserved.contains(&"LeonidaSub/db".to_string()));
+
+        let mut purge_buf = Vec::new();
+        let purged =
+            cmd_uninstall_with_io(Some(&mods), None, true, false, false, &mut purge_buf).unwrap();
+        assert!(purged.ok);
+        assert!(purged.purge);
+        assert!(!mods.join("LeonidaSub.toml").exists());
+        assert!(!mods.join("LeonidaSub.probe.log").exists());
+        assert!(!mods.join("LeonidaSub/db").exists());
+        assert!(!mods.join("LeonidaSub/backup-1").exists());
+        assert!(!mods.join("LeonidaSub").exists());
+        assert!(mods.join("ViceHook.dll").is_file());
+        assert!(mods.join("ViceHook.ini").is_file());
+        assert!(mods.join("other.asi").is_file());
+    }
+
+    #[test]
+    fn uninstall_pengvin_removes_mod_and_disables_state_preserving_other_mods() {
+        let dir = tempdir().unwrap();
+        let mods = dir.path().join("pengvin-mods");
+        let mod_dir = mods.join(PENGVIN_MOD_ID);
+        let state_dir = mods.join(".pengvin");
+        fs::create_dir_all(&mod_dir).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(
+            state_dir.join("state.toml"),
+            "other_mod = true\nleonidasub = true\n",
+        )
+        .unwrap();
+        fs::write(mod_dir.join(PENGVIN_LIBRARY), b"so-bin").unwrap();
+        fs::write(mod_dir.join("mod.toml"), b"name = \"LeonidaSub\"\n").unwrap();
+        fs::write(mod_dir.join("leonidasub-pack"), b"pack-bin").unwrap();
+
+        let files = crate::program::Files::from([
+            (
+                format!("{PENGVIN_MOD_ID}/{PENGVIN_LIBRARY}"),
+                crate::program::digest(&mod_dir.join(PENGVIN_LIBRARY)).unwrap(),
+            ),
+            (
+                format!("{PENGVIN_MOD_ID}/mod.toml"),
+                crate::program::digest(&mod_dir.join("mod.toml")).unwrap(),
+            ),
+            (
+                format!("{PENGVIN_MOD_ID}/leonidasub-pack"),
+                crate::program::digest(&mod_dir.join("leonidasub-pack")).unwrap(),
+            ),
+        ]);
+        fs::write(
+            mods.join(crate::program::RECEIPT),
+            crate::program::receipt("1.2.1", &files).unwrap(),
+        )
+        .unwrap();
+
+        let mut out_buf = Vec::new();
+        let res =
+            cmd_uninstall_with_io(Some(&mods), None, false, false, true, &mut out_buf).unwrap();
+        assert_eq!(res.kind, RuntimeKind::PengVIn);
+        assert!(res.pengvin_disabled);
+        assert!(!mod_dir.exists());
+        assert!(!mods.join(crate::program::RECEIPT).exists());
+        let state = fs::read_to_string(state_dir.join("state.toml")).unwrap();
+        assert!(state.contains("other_mod = true"), "{state}");
+        assert!(!state.contains("leonidasub"), "{state}");
+
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&out_buf).expect("stdout must be valid JSON");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["pengvin_disabled"], true);
+    }
+
+    #[test]
+    fn uninstall_pure_vise_removes_plugins_asi() {
+        let dir = tempdir().unwrap();
+        let runner = dir.path().join("VISE-Runner");
+        let plugins = runner.join("plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        fs::write(runner.join(discovery::VISE_CORE), b"vise").unwrap();
+        fs::write(plugins.join("LeonidaSub.asi"), b"asi-bin").unwrap();
+
+        let mut out_buf = Vec::new();
+        let res =
+            cmd_uninstall_with_io(Some(&runner), None, false, false, false, &mut out_buf).unwrap();
+        assert_eq!(res.kind, RuntimeKind::VisePure);
+        assert!(!plugins.join("LeonidaSub.asi").exists());
+        assert!(runner.join(discovery::VISE_CORE).is_file());
+    }
+
+    #[test]
+    fn uninstall_check_only_does_not_modify_disk() {
+        let dir = tempdir().unwrap();
+        let mods = dir.path().join("mods");
+        fs::create_dir_all(mods.join("LeonidaSub/db")).unwrap();
+        fs::write(mods.join("LeonidaSub.asi"), b"asi-bin").unwrap();
+        fs::write(mods.join("LeonidaSub.toml"), b"[general]\n").unwrap();
+
+        let mut out_buf = Vec::new();
+        let res =
+            cmd_uninstall_with_io(Some(&mods), None, true, true, false, &mut out_buf).unwrap();
+        assert!(res.check_only);
+        assert!(res.removed.contains(&"LeonidaSub.asi".to_string()));
+        assert!(res.removed.contains(&"LeonidaSub.toml".to_string()));
+        assert!(res.removed.contains(&"LeonidaSub/db".to_string()));
+        assert!(mods.join("LeonidaSub.asi").is_file());
+        assert!(mods.join("LeonidaSub.toml").is_file());
+        assert!(mods.join("LeonidaSub/db").is_dir());
+    }
+
+    #[test]
+    fn uninstall_receipt_backed_modified_binary_is_preserved_in_custom() {
+        let dir = tempdir().unwrap();
+        let mods = dir.path().join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(mods.join("LeonidaSub.asi"), b"orig-asi").unwrap();
+        fs::write(mods.join("LeonidaSub.example.toml"), b"[general]\n").unwrap();
+        let files = crate::program::Files::from([
+            (
+                "LeonidaSub.asi".to_string(),
+                crate::program::digest(&mods.join("LeonidaSub.asi")).unwrap(),
+            ),
+            (
+                "LeonidaSub.example.toml".to_string(),
+                crate::program::digest(&mods.join("LeonidaSub.example.toml")).unwrap(),
+            ),
+        ]);
+        fs::write(
+            mods.join(crate::program::RECEIPT),
+            crate::program::receipt("1.2.1", &files).unwrap(),
+        )
+        .unwrap();
+
+        // Simulate user modifying LeonidaSub.asi locally.
+        fs::write(mods.join("LeonidaSub.asi"), b"custom-asi").unwrap();
+
+        let mut out_buf = Vec::new();
+        let res =
+            cmd_uninstall_with_io(Some(&mods), None, false, false, false, &mut out_buf).unwrap();
+        assert_eq!(res.custom, vec!["LeonidaSub.asi".to_string()]);
+        assert_eq!(
+            fs::read(mods.join("LeonidaSub.asi")).unwrap(),
+            b"custom-asi"
+        );
+        assert!(!mods.join("LeonidaSub.example.toml").exists());
+        assert!(!mods.join(crate::program::RECEIPT).exists());
     }
 }

@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — correzione della lingua di sistema dell'interfaccia per `ui_language = "auto"` (#20), testi allineati automaticamente (sinistra/centro/destra) con altezza compatta dinamica per 1–2 righe (#18) e bacheca tattica della polizia trascinabile nell'anteprima **End** insieme ai riquadri di radio, testi e centrale (#18, #19). [Impostazioni layout](../settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — correzione della lingua di sistema dell'interfaccia per `ui_language = "auto"` (#20), testi allineati automaticamente (sinistra/centro/destra) con altezza compatta dinamica per 1–2 righe (#18), bacheca tattica della polizia trascinabile nell'anteprima **End** insieme ai riquadri di radio, testi e centrale (#18, #19), e disinstallazione multipiattaforma (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [Impostazioni layout](../settings.md#layout)
 
 Di base, GTA VI sottotitola solo i dialoghi della storia principale e i filmati — speaker radiofonici e notiziari, centinaia di testi musicali, conversazioni in strada e comunicazioni radio della polizia durante gli inseguimenti restano senza sottotitoli.
 

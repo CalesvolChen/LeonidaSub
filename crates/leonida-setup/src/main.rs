@@ -18,6 +18,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
     let mut check = false;
     let mut operation = None;
     let mut save = false;
+    let mut purge = false;
     let mut silent = false;
     let mut req_langs: Vec<String> = Vec::new();
     let mut args = args.into_iter();
@@ -48,6 +49,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
             Some("--uninstall") if operation.is_none() => {
                 operation = Some(install::Maintenance::Uninstall)
             }
+            Some("--purge") if !purge => purge = true,
             Some("--save-changes") if !save => save = true,
             Some("--silent" | "--yes" | "--headless") if !silent => silent = true,
             _ => bail!("未知或重复参数：{}", arg.to_string_lossy()),
@@ -62,13 +64,23 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
         "仅 --repair 可搭配 --save-changes"
     );
     ensure!(
+        !purge || operation == Some(install::Maintenance::Uninstall),
+        "仅 --uninstall 可搭配 --purge"
+    );
+    ensure!(
         operation.is_none() || (folder.is_some() && db.is_none()),
         "修复和卸载请指定 --dir 插件目录，勿使用 --db"
     );
     if operation == Some(install::Maintenance::Uninstall) {
         if let Some(root) = folder.as_deref() {
             if let Some(target) = discovery::orphan(root)? {
-                return install::maintain(&target, install::Maintenance::Uninstall, check, false);
+                return install::maintain(
+                    &target,
+                    install::Maintenance::Uninstall,
+                    check,
+                    false,
+                    purge,
+                );
             }
         }
     }
@@ -88,7 +100,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
     );
     let target = found.remove(0);
     if let Some(op) = operation {
-        return install::maintain(&target, op, check, save);
+        return install::maintain(&target, op, check, save, purge);
     }
     install::preflight(&target)?;
     let plan = library::plan(&target, db.as_deref())?;

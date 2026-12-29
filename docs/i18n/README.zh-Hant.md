@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — 修正 `ui_language = "auto"` 的系統介面語言偵測（#20），新增歌詞自動對齊（左/中/右）與 1–2 行動態緊湊高度（#18），並支援在 **End** 預覽中與電台、歌詞、警頻框一同拖曳警務戰術板（#18、#19）。[版面設定](../settings.zh-CN.md#布局)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — 修正 `ui_language = "auto"` 的系統介面語言偵測（#20），新增歌詞自動對齊（左/中/右）與 1–2 行動態緊湊高度（#18），支援在 **End** 預覽中與電台、歌詞、警頻框一同拖曳警務戰術板（#18、#19），並補齊跨平台解除安裝支援（`leonidasub-pack uninstall`、`install.sh --uninstall`、`uninstall-leonidasub.bat`）。[版面設定](../settings.zh-CN.md#布局)
 
 GTA VI 原版只替主線劇情和過場動畫配了字幕——開車時電台主持人的閒聊與新聞插播、數百首歌曲的歌詞、街邊路人擦肩而過的對話，還有追捕時警用無線電裡的調度播報，遊戲裡原本都沒有字幕。
 

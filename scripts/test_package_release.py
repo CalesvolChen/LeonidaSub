@@ -64,7 +64,7 @@ class ReleaseTests(unittest.TestCase):
             release.package(root)
             sums = (root / release.SUMS).read_bytes()
             with zipfile.ZipFile(root / release.ARCHIVE) as archive:
-                self.assertEqual(len(archive.namelist()), 13)
+                self.assertEqual(len(archive.namelist()), 14)
                 self.assertIn("llms.txt", archive.namelist())
                 self.assertEqual(archive.read(release.LICENSES), b"test notice")
                 self.assertTrue(all("/" not in name for name in archive.namelist()))
@@ -72,7 +72,11 @@ class ReleaseTests(unittest.TestCase):
                     archive.read("LeonidaSub.toml"),
                     archive.read("LeonidaSub.example.toml"),
                 )
-                for name in ("install-subtitles.bat", "update-leonidasub.bat"):
+                for name in (
+                    "install-subtitles.bat",
+                    "update-leonidasub.bat",
+                    "uninstall-leonidasub.bat",
+                ):
                     self.assertNotIn(b"\n", archive.read(name).replace(b"\r\n", b""))
             release.package(root)
             self.assertEqual(sums, (root / release.SUMS).read_bytes())
@@ -497,6 +501,54 @@ class ReleaseTests(unittest.TestCase):
             )
             for name, digest in parsed.items():
                 self.assertEqual(digest, hashlib.sha256(name.encode("utf-8")).hexdigest())
+
+    def test_install_sh_uninstall_flags_and_help(self):
+        script = release.ROOT / "install.sh"
+        raw = script.read_bytes()
+        self.assertNotIn(b"\r\n", raw)
+        text = raw.decode("utf-8")
+        for flag in ("--uninstall", "--purge", "--check"):
+            self.assertIn(flag, text)
+        sh_bin = None
+        for candidate in ("sh", "bash"):
+            try:
+                probe = subprocess.run(
+                    [candidate, "-c", "exit 0"],
+                    capture_output=True,
+                    check=False,
+                )
+                if probe.returncode == 0:
+                    sh_bin = candidate
+                    break
+            except FileNotFoundError:
+                continue
+        if sh_bin is None:
+            return
+        help_res = subprocess.run(
+            [sh_bin, "./install.sh", "--help"],
+            cwd=release.ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(help_res.returncode, 0, help_res.stderr)
+        self.assertIn("--uninstall", help_res.stdout)
+        self.assertIn("--purge", help_res.stdout)
+        self.assertIn("--check", help_res.stdout)
+        for bad_args in (
+            ["--purge"],
+            ["--check"],
+            ["--uninstall", "--lang", "ko"],
+            ["--uninstall", "--no-police"],
+        ):
+            res = subprocess.run(
+                [sh_bin, "./install.sh", *bad_args],
+                cwd=release.ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 2, (bad_args, res.stdout, res.stderr))
 
 
 if __name__ == "__main__":

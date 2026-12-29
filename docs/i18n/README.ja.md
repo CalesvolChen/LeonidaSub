@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` 時のシステム UI 言語判定を修正（#20）、歌詞の自動配置（左/中央/右）と 1–2 行時の動的コンパクト高さを追加（#18）、**End** プレビューでラジオ・歌詞・警察無線の枠とあわせて警察戦術ボードもドラッグ移動可能に（#18、#19）。[レイアウト設定](../settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` 時のシステム UI 言語判定を修正（#20）、歌詞の自動配置（左/中央/右）と 1–2 行時の動的コンパクト高さを追加（#18）、**End** プレビューでラジオ・歌詞・警察無線の枠とあわせて警察戦術ボードもドラッグ移動可能に（#18、#19）、クロスプラットフォームのアンインストールに対応（`leonidasub-pack uninstall`、`install.sh --uninstall`、`uninstall-leonidasub.bat`）。[レイアウト設定](../settings.md#layout)
 
 GTA VI の標準字幕はメインストーリーの会話とカットシーンにしか対応していません。カーラジオの DJ トークやニュース、数百曲におよぶ歌詞、すれ違う通行人の会話、追跡中の警察無線はすべて字幕なしで再生されます。
 

@@ -49,7 +49,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** 修复 `ui_language = "auto"` 下的系统界面语言识别（#20），新增歌词自动对齐（左/中/右）与 1–2 行动态紧凑高度（#18），并支持在 **End** 预览中与电台、歌词、警频框一起拖动警务战术板（#18、#19）。[布局设置](docs/settings.zh-CN.md#布局)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** 修复 `ui_language = "auto"` 下的系统界面语言识别（#20），新增歌词自动对齐（左/中/右）与 1–2 行动态紧凑高度（#18），支持在 **End** 预览中与电台、歌词、警频框一起拖动警务战术板（#18、#19），并补齐跨平台卸载支持（`leonidasub-pack uninstall`、`install.sh --uninstall`、`uninstall-leonidasub.bat`）。[布局设置](docs/settings.zh-CN.md#布局)
 
 GTA VI 原版只给主线剧情和过场动画配了字幕——开车时电台主持人的闲聊与新闻插播、几百首歌的歌词、街边路人擦肩而过的对话，还有追捕时警用无线电里的调度播报，游戏里原本都没有字幕。
 
@@ -132,12 +132,19 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 - **社区语言包同步与配置保护**：检查更新时也会顺带比对并刷新本地已安装的社区翻译包（如简繁中、韩语、俄语的后续增补与校对），同时原样保留你的 `LeonidaSub.toml`、基准字幕库以及启动器里设置的 `.off` / `.disabled` 开关状态。
 - **模式切换与手动更新**：可在游戏内按 `\` → **高级** → **自动更新**（`PengVIn` 下也可在暂停菜单 **Settings → PengVIn → Mods → LeonidaSub**）切换为 `自动`、`仅提示` 或 `关闭`（也可设环境变量 `LEONIDASUB_DISABLE_AUTO_UPDATE=1`），或点击 **检查更新** 立即执行。Wine / Proton、macOS 及游戏外环境可随时在插件目录运行 `leonidasub-pack update`（Windows 下也可运行 `update-leonidasub.bat` 或新版安装器，Linux / macOS 也可重新执行上面的 `install.sh`）。
 
+### 卸载
+
+- **Windows 安装器（VODKA / LARP / Bogdy 等）**：退出游戏，运行 `LeonidaSub-Setup-windows-x64.exe`，选择对应 `mods` 目录后点击 **卸载**（静默命令：`LeonidaSub-Setup-windows-x64.exe --silent --uninstall --dir "<mods目录>"`；追加 `--purge` 可一并删除 `LeonidaSub.toml` 与 `LeonidaSub/db/`）。
+- **Windows 手动 ZIP / 命令行**：双击插件目录里的 `uninstall-leonidasub.bat`，或运行 `leonidasub-pack.exe uninstall "<mods目录>"`（追加 `--purge` 同时清理配置与字幕库）。
+- **Linux / Steam Deck / macOS**：运行 `curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/install.sh | sh -s -- --uninstall --yes`（追加 `--purge` 连同配置与字幕库一并清理；也可直接运行 `leonidasub-pack uninstall`）。PengVIn 原生版会自动移除 `.pengvin/state.toml` 中的 `leonidasub` 条目。
+- **手动删除**：退出游戏后，删除 `mods/`（VISE 为 `plugins/`）下的 `LeonidaSub.asi`（PengVIn 为 `leonidasub/` 目录）、`LeonidaSub.install.json`、`leonidasub-pack(.exe)` 和相关 `.bat` 脚本即可；如需彻底清除配置与字幕库，再删除 `LeonidaSub.toml` 与 `LeonidaSub/` 目录（不影响游戏本体、`ViceHook.dll` 及其他 Mod）。
+
 <details>
 <summary><b>启动器标准包（ViceHook 拖拽包 / VISE <code>.vmod</code>）与命令行工具 <code>leonidasub-pack</code></b></summary>
 
 - **拖入 ViceHook `install.bat`**：下载 [`LeonidaSub-vicehook-mod.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vicehook-mod.zip)（`vicemod.json` 格式）直接拖到 ViceHook 的 `install.bat` 上，再执行一次 `leonidasub-pack fetch ./LeonidaSub/db` 下载字幕库。
 - **导入 VISE**：下载 [`LeonidaSub-vise.vmod`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vise.vmod)（`vise.vmod.v1` 格式），用 `vise-manage` 装进 `plugins/`。
-- **手动解压 ZIP**：把 [`LeonidaSub-windows-x64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) 解压到 `ViceHook.dll` 旁边，双击 `install-subtitles.bat`（选 `1` 装完整四路，选 `2` 跳过警频仅约 30 MiB），日后也可运行 `update-leonidasub.bat` 手动更新。
+- **手动解压 ZIP**：把 [`LeonidaSub-windows-x64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) 解压到 `ViceHook.dll` 旁边，双击 `install-subtitles.bat`（选 `1` 装完整四路，选 `2` 跳过警频仅约 30 MiB），日后也可运行 `update-leonidasub.bat` 更新或 `uninstall-leonidasub.bat` 卸载。
 - **`leonidasub-pack` 常用命令**（可加 `--help` 查看完整参数）：
   ```text
   leonidasub-pack discover --json
@@ -149,6 +156,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
   leonidasub-pack verify-pack ./pack.ko.zip
   leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
   leonidasub-pack update
+  leonidasub-pack uninstall [--purge] [--check] --json
   leonidasub-pack diag --out LeonidaSub.diag.txt
   ```
 

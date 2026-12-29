@@ -103,6 +103,24 @@ pub fn enable_pengvin_mod(mods_root: &Path) -> Result<PathBuf> {
     Ok(state_path)
 }
 
+pub fn disable_pengvin_mod(mods_root: &Path) -> Result<bool> {
+    let state_path = mods_root.join(".pengvin").join("state.toml");
+    if !state_path.exists() && fs::symlink_metadata(&state_path).is_err() {
+        return Ok(false);
+    }
+    ensure!(
+        regular(&state_path, false),
+        "refusing to modify non-regular file: {}",
+        state_path.display()
+    );
+    let mut doc = fs::read_to_string(&state_path)?.parse::<DocumentMut>()?;
+    let removed = doc.remove(PENGVIN_MOD_ID).is_some();
+    if removed {
+        write_atomic_regular(&state_path, doc.to_string().as_bytes())?;
+    }
+    Ok(removed)
+}
+
 pub fn ensure_vicehook_in_frame(ini_path: &Path) -> Result<bool> {
     if !ini_path.exists() {
         write_atomic_regular(ini_path, b"[overlay]\nin_frame=1\n")?;

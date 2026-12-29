@@ -38,6 +38,7 @@ FILES = {
     "LeonidaSub.example.toml": "LeonidaSub.example.toml",
     "install-subtitles.bat": "scripts/install-subtitles.bat",
     "update-leonidasub.bat": "scripts/update-leonidasub.bat",
+    "uninstall-leonidasub.bat": "scripts/uninstall-leonidasub.bat",
     "llms.txt": "llms.txt",
     "LICENSE": "LICENSE",
     "NOTICE.md": "NOTICE.md",

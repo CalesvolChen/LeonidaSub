@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` 시스템 UI 언어 인식 수정(#20), 가사 자동 정렬(좌/중/우) 및 1–2줄 동적 컴팩트 높이 추가(#18), **End** 미리보기에서 라디오·가사·배차 창과 함께 경찰 전술 보드도 드래그 이동 가능(#18, #19). [레이아웃 설정](../settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` 시스템 UI 언어 인식 수정(#20), 가사 자동 정렬(좌/중/우) 및 1–2줄 동적 컴팩트 높이 추가(#18), **End** 미리보기에서 라디오·가사·배차 창과 함께 경찰 전술 보드도 드래그 이동 가능(#18, #19), 크로스 플랫폼 제거 지원(`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [레이아웃 설정](../settings.md#layout)
 
 GTA VI 기본 버전은 메인 스토리 대화와 컷신에만 자막을 제공합니다. 차량 라디오 DJ 토크와 뉴스, 수백 곡의 노래 가사, 거리를 지나치는 보행자의 대화, 추격전 중 경찰 무전은 모두 자막 없이 재생됩니다.
 

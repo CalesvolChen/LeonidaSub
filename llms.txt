@@ -71,7 +71,21 @@ Export a sanitized diagnostic report (user home paths scrubbed):
 leonidasub-pack diag [target_dir] --out LeonidaSub.diag.txt
 ```
 
-## 5. Launcher-Specific Switches (Surface to User if Present in `hints`)
+## 5. Uninstall
+Linux / Steam Deck / macOS:
+```sh
+curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/install.sh | sh -s -- --uninstall --yes [--purge] --json
+```
+Cross-platform CLI (`leonidasub-pack`, supports pure `VISE` `plugins/` and cleans `.pengvin/state.toml` on `PengVIn`):
+```sh
+leonidasub-pack uninstall [target] [--purge] [--check] --yes --json
+```
+Windows Setup (silent):
+```sh
+LeonidaSub-Setup-windows-x64.exe --silent --uninstall --dir "<mods>" [--purge]
+```
+
+## 6. Launcher-Specific Switches (Surface to User if Present in `hints`)
 - `ReVIctory`: requires `VICTORY_MODS=1`
 - `Nerr`: requires `LARP_LOAD_MODS=1`
 - `WinMac`: requires `WINMAC_MODS=1` (and `WINMAC_GPU=d3d12` for overlay)

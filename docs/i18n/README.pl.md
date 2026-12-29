@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — poprawka wykrywania języka systemowego interfejsu dla `ui_language = "auto"` (#20), automatyczne wyrównywanie tekstów piosenek (lewo/środek/prawo) i dynamiczna kompaktowa wysokość dla 1–2 linii (#18) oraz przeciągana tablica taktyczna policji w podglądzie **End** obok ramek radia, tekstów i dyspozytora (#18, #19). [Ustawienia układu](../settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — poprawka wykrywania języka systemowego interfejsu dla `ui_language = "auto"` (#20), automatyczne wyrównywanie tekstów piosenek (lewo/środek/prawo) i dynamiczna kompaktowa wysokość dla 1–2 linii (#18), przeciągana tablica taktyczna policji w podglądzie **End** obok ramek radia, tekstów i dyspozytora (#18, #19) oraz wieloplatformowe odinstalowywanie (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [Ustawienia układu](../settings.md#layout)
 
 Domyślnie GTA VI wyświetla napisy wyłącznie do głównego wątku i przerywników filmowych — prowadzący i wiadomości w radiu, setki tekstów piosenek, rozmowy przechodniów na ulicy i komunikaty policyjne podczas pościgów nie mają żadnych napisów.
 

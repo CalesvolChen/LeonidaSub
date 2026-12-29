@@ -13,6 +13,16 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+const WINDOWS_PROGRAM_FILES: &[&str] = &[
+    "LeonidaSub.asi",
+    UPDATER,
+    "install-subtitles.bat",
+    "update-leonidasub.bat",
+    "uninstall-leonidasub.bat",
+    "LeonidaSub.example.toml",
+    "LeonidaSub.toml",
+];
+
 #[derive(Debug)]
 pub(super) enum InstallOutcome {
     Updated { restart_required: bool },
@@ -68,14 +78,7 @@ pub(super) fn install_windows_archive_locked(
 
     let id = transaction_id()?;
     let mut staged = Vec::new();
-    for name in [
-        "LeonidaSub.asi",
-        UPDATER,
-        "install-subtitles.bat",
-        "update-leonidasub.bat",
-        "LeonidaSub.example.toml",
-        "LeonidaSub.toml",
-    ] {
+    for &name in WINDOWS_PROGRAM_FILES {
         let mut matches = entries.iter().filter(|entry| entry.name == name);
         let entry = matches.next().with_context(|| format!("missing {name}"))?;
         if matches.next().is_some() {

@@ -178,7 +178,12 @@ impl Program {
 pub fn detected(mods: &Path) -> bool {
     mods.join(RECEIPT).is_file()
         || mods.join("LeonidaSub.asi").is_file()
+        || program::plugin_dest_for_mods(mods).is_file()
         || mods.join("leonidasub-pack.exe").is_file()
+        || mods
+            .join("leonidasub")
+            .join("libleonidasub_pengvin.so")
+            .is_file()
 }
 
 fn commit(
@@ -413,15 +418,79 @@ fn uninstall(mods: &Path, stage: tempfile::TempDir, remove: &[String]) -> Result
     Ok(())
 }
 
+const DISABLED_PLUGIN_VARIANTS: [&str; 4] = [
+    "LeonidaSub.asi.off",
+    "LeonidaSub.asi.disabled",
+    "plugins/LeonidaSub.asi.off",
+    "plugins/LeonidaSub.asi.disabled",
+];
+
+fn collect_purge_targets(mods: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
+    let mut targets = Vec::new();
+    for file in [CONFIG, "LeonidaSub.probe.log", "LeonidaSub.diag.txt"] {
+        let path = mods.join(file);
+        if path.symlink_metadata().is_ok() {
+            let is_dir = path.is_dir();
+            targets.push((file.to_owned(), path, is_dir));
+        }
+    }
+    let leonida_dir = mods.join("LeonidaSub");
+    if leonida_dir.is_dir() {
+        let db = leonida_dir.join("db");
+        if db.symlink_metadata().is_ok() {
+            let is_dir = db.is_dir();
+            targets.push(("LeonidaSub/db".to_owned(), db, is_dir));
+        }
+        let mut extras = Vec::new();
+        for entry in fs::read_dir(&leonida_dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let lossy = name.to_string_lossy();
+            if lossy.starts_with("backup-") || lossy.starts_with("recovered-") {
+                let path = entry.path();
+                let is_dir = path.is_dir();
+                extras.push((format!("LeonidaSub/{lossy}"), path, is_dir));
+            }
+        }
+        extras.sort_by(|a, b| a.0.cmp(&b.0));
+        targets.extend(extras);
+    }
+    Ok(targets)
+}
+
+fn leonida_dir_would_be_empty(mods: &Path, removed_files: &[String], purged: &[String]) -> bool {
+    let leonida_dir = mods.join("LeonidaSub");
+    if !leonida_dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(&leonida_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let rel = format!("LeonidaSub/{}", entry.file_name().to_string_lossy());
+        if !removed_files.iter().any(|f| f == &rel) && !purged.iter().any(|p| p == &rel) {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(PartialEq, Eq, Copy, Clone)]
 pub enum Maintenance {
     Repair,
     Uninstall,
 }
 
-pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool) -> Result<Value> {
+pub fn maintain(
+    target: &Installation,
+    op: Maintenance,
+    check: bool,
+    save: bool,
+    purge: bool,
+) -> Result<Value> {
     let mods = &target.mods;
     let repair = op == Maintenance::Repair;
+    let purge = !repair && purge;
     ensure!(
         !repair || detected(mods),
         "未找到已安装的程序，请先选择一键安装。"
@@ -451,8 +520,30 @@ pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool)
             .cloned()
             .collect::<Vec<_>>()
     };
-    if !repair && program.before.version.is_some() {
-        list.push(RECEIPT.to_owned());
+    if !repair {
+        for variant in DISABLED_PLUGIN_VARIANTS {
+            if mods.join(variant).is_file()
+                && !program.custom.iter().any(|c| c == variant)
+                && !list.iter().any(|f| f == variant)
+            {
+                list.push(variant.to_owned());
+            }
+        }
+        if program.before.version.is_some() {
+            list.push(RECEIPT.to_owned());
+        }
+    }
+    let purge_targets = if purge {
+        collect_purge_targets(mods)?
+    } else {
+        Vec::new()
+    };
+    let mut purged: Vec<String> = purge_targets
+        .iter()
+        .map(|(rel, _, _)| rel.clone())
+        .collect();
+    if check && purge && leonida_dir_would_be_empty(mods, &list, &purged) {
+        purged.push("LeonidaSub".to_owned());
     }
     let mut recovered = None;
     if !check {
@@ -472,12 +563,35 @@ pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool)
             }
         } else {
             uninstall(mods, stage, &list)?;
+            if target.kind == leonida_pack::discovery::RuntimeKind::PengVIn
+                || mods.join(".pengvin").join("state.toml").is_file()
+            {
+                leonida_pack::discovery::disable_pengvin_mod(mods)?;
+            }
+            if purge {
+                for (_, path, is_dir) in &purge_targets {
+                    if *is_dir {
+                        fs::remove_dir_all(path)
+                            .with_context(|| format!("无法删除目录 {}", path.display()))?;
+                    } else if path.symlink_metadata().is_ok() {
+                        fs::remove_file(path)
+                            .with_context(|| format!("无法删除文件 {}", path.display()))?;
+                    }
+                }
+                let leonida_dir = mods.join("LeonidaSub");
+                if leonida_dir.is_dir() && fs::read_dir(&leonida_dir)?.next().is_none() {
+                    fs::remove_dir(&leonida_dir)
+                        .with_context(|| format!("无法删除空目录 {}", leonida_dir.display()))?;
+                    purged.push("LeonidaSub".to_owned());
+                }
+            }
         }
     }
     let action = if repair { "repair" } else { "uninstall" };
     Ok(json!({
         "ok":true,"action":action,"version":crate::VERSION,"previous_version":program.before.version,
         "game":target.game,"mods":mods,"check":check,"files":list,"custom":program.custom,"saved":recovered,
+        "purge":purge,"purged":purged,
         "previous_plugin_sha256":program.before.files.get("LeonidaSub.asi"),
         "package_plugin_sha256":program.hashes["LeonidaSub.asi"],
         "program_sha256":program::sha256_hex(PROGRAM)

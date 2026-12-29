@@ -3,7 +3,7 @@ mod ini;
 mod process;
 
 pub use bogdy::{bogdy_manages_plugin, bogdy_previous_mods, is_bogdy_store};
-pub use ini::{enable_pengvin_mod, ensure_vicehook_in_frame};
+pub use ini::{disable_pengvin_mod, enable_pengvin_mod, ensure_vicehook_in_frame};
 pub use process::running;
 
 use leonida_core::i18n::Locale;
@@ -1261,15 +1261,19 @@ pub fn discover_macos_in(home: &Path, winmac_env: Option<&Path>) -> Vec<Installa
 
 pub fn orphan(path: &Path) -> std::result::Result<Option<Installation>, DiscoveryError> {
     let mods = absolute(path)?;
+    let pure_vise = is_pure_vise_dir(&mods);
     if regular(&mods, true)
         && regular(&mods.join(crate::program::RECEIPT), false)
-        && (!mods.join(HOOK).exists() || is_bogdy_store(&mods))
-        && !is_pure_vise_dir(&mods)
+        && (pure_vise || !mods.join(HOOK).exists() || is_bogdy_store(&mods))
     {
         return Ok(Some(Installation {
             game: associated_game(&mods),
             mods,
-            kind: RuntimeKind::ViceHook,
+            kind: if pure_vise {
+                RuntimeKind::VisePure
+            } else {
+                RuntimeKind::ViceHook
+            },
             launcher: None,
             hints: Vec::new(),
         }));
@@ -1568,6 +1572,26 @@ mod tests {
         let state = fs::read_to_string(state_dir.join("state.toml")).unwrap();
         assert!(state.contains("other_mod = true"));
         assert!(state.contains("leonidasub = true"));
+
+        assert!(disable_pengvin_mod(&custom_mods).unwrap());
+        let state_after = fs::read_to_string(state_dir.join("state.toml")).unwrap();
+        assert!(state_after.contains("other_mod = true"));
+        assert!(!state_after.contains("leonidasub"));
+        assert!(!disable_pengvin_mod(&custom_mods).unwrap());
+    }
+
+    #[test]
+    fn orphan_accepts_pure_vise_dir_with_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let runner = temp.path().join("VISE-Runner");
+        let plugins = runner.join("plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        fs::write(runner.join(VISE_CORE), b"vise").unwrap();
+        fs::write(plugins.join(crate::program::RECEIPT), b"{}").unwrap();
+
+        let found = orphan(&plugins).unwrap().unwrap();
+        assert_eq!(found.kind, RuntimeKind::VisePure);
+        assert_eq!(found.mods, absolute(&plugins).unwrap());
     }
 
     #[test]

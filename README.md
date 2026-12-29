@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** fixes system UI language detection for `ui_language = "auto"` (#20), adds auto-aligned lyrics (left/center/right) with dynamic compact height for 1–2 lines (#18), and makes the police tactical board draggable in **End** preview alongside radio, lyrics, and dispatch frames (#18, #19). [Layout controls](docs/settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** fixes system UI language detection for `ui_language = "auto"` (#20), adds auto-aligned lyrics (left/center/right) with dynamic compact height for 1–2 lines (#18), makes the police tactical board draggable in **End** preview alongside radio, lyrics, and dispatch frames (#18, #19), and adds cross-platform uninstall (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [Layout controls](docs/settings.md#layout)
 
 Out of the box, GTA VI only captions main story dialogue and cutscenes—car radio hosts and news breaks, hundreds of song lyrics, street conversations you walk past, and police radio chatter during pursuits all play without subtitles.
 
@@ -130,12 +130,19 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 - **Language-pack sync & config preservation**: Update checks also refresh any installed community translation packs (`zh-Hans`, `zh-Hant`, `ko`, `ru`, etc.) when upstream checksums change, while leaving your `LeonidaSub.toml`, base `db/`, and launcher `.off` / `.disabled` toggles untouched.
 - **Modes & manual updates**: Switch between `Auto`, `Notify`, and `Off` under `\` → **Advanced** → **Auto update** (or **Settings → PengVIn → Mods → LeonidaSub** on Linux, or set `LEONIDASUB_DISABLE_AUTO_UPDATE=1`), or trigger **Check updates** anytime. On Wine / Proton, macOS, or outside the game, run `leonidasub-pack update` in your mods folder (or `update-leonidasub.bat` / Setup on Windows, or re-run `install.sh` on Linux and macOS).
 
+### Uninstall
+
+- **Windows Installer (VODKA / LARP / Bogdy, etc.)**: Close the game, run `LeonidaSub-Setup-windows-x64.exe`, select your `mods` folder, and click **Uninstall** (silent: `LeonidaSub-Setup-windows-x64.exe --silent --uninstall --dir "<mods>"`; append `--purge` to also delete `LeonidaSub.toml` and `LeonidaSub/db/`).
+- **Windows Manual ZIP / CLI**: Double-click `uninstall-leonidasub.bat` in the plugin folder, or run `leonidasub-pack.exe uninstall "<mods>"` (append `--purge` to also remove configuration and subtitle databases).
+- **Linux / Steam Deck / macOS**: Run `curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/install.sh | sh -s -- --uninstall --yes` (append `--purge` to also remove configuration and subtitle databases, or run `leonidasub-pack uninstall` directly). Native PengVIn uninstall automatically removes the `leonidasub` entry from `.pengvin/state.toml`.
+- **Manual removal**: Close the game and delete `LeonidaSub.asi` (or `leonidasub/` on PengVIn), `LeonidaSub.install.json`, `leonidasub-pack(.exe)`, and the related `.bat` scripts inside `mods/` (`plugins/` for pure VISE). To remove configuration and subtitle databases as well, also delete `LeonidaSub.toml` and the `LeonidaSub/` folder (the game, `ViceHook.dll`, and other mods are unaffected).
+
 <details>
 <summary><b>Launcher Packages (ViceHook Drag-and-Drop / VISE <code>.vmod</code>) &amp; <code>leonidasub-pack</code> CLI</b></summary>
 
 - **Drop onto ViceHook `install.bat`**: Drag [`LeonidaSub-vicehook-mod.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vicehook-mod.zip) (`vicemod.json` format) onto ViceHook's `install.bat`, then run `leonidasub-pack fetch ./LeonidaSub/db` once for the subtitle database.
 - **Import into VISE**: Install [`LeonidaSub-vise.vmod`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vise.vmod) (`vise.vmod.v1` format) into `plugins/` via `vise-manage`.
-- **Manual Windows ZIP**: Extract [`LeonidaSub-windows-x64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) beside `ViceHook.dll` and run `install-subtitles.bat` (**1** for all four channels, **2** to skip police radio at ~30 MiB). You can also run `update-leonidasub.bat` manually anytime.
+- **Manual Windows ZIP**: Extract [`LeonidaSub-windows-x64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) beside `ViceHook.dll` and run `install-subtitles.bat` (**1** for all four channels, **2** to skip police radio at ~30 MiB). You can also run `update-leonidasub.bat` to update or `uninstall-leonidasub.bat` to uninstall anytime.
 - **`leonidasub-pack` commands** (pass `--help` for full flags):
   ```text
   leonidasub-pack discover --json
@@ -147,6 +154,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
   leonidasub-pack verify-pack ./pack.ko.zip
   leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
   leonidasub-pack update
+  leonidasub-pack uninstall [--purge] [--check] --json
   leonidasub-pack diag --out LeonidaSub.diag.txt
   ```
 
