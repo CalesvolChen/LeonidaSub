@@ -1,5 +1,25 @@
 # Changelog · 更新记录
 
+## v1.2.1 (2026-12-29)
+
+### 歌词自适应对齐与紧凑行高、战术板自由拖拽、系统界面语言修复
+
+从 v1.2.0 或更早版本直接升级即可，保留现有配置与字幕库。感谢 [@Coalmeow](https://github.com/Coalmeow) 贡献 [#20](https://github.com/Rakanrkk/LeonidaSub/pull/20)，以及 [@zhangjisheng1990](https://github.com/zhangjisheng1990)（[#18](https://github.com/Rakanrkk/LeonidaSub/issues/18)）与 [@qq571935385](https://github.com/qq571935385)（[#19](https://github.com/Rakanrkk/LeonidaSub/issues/19)）的反馈。
+
+- **界面语言跟随系统（[#20](https://github.com/Rakanrkk/LeonidaSub/pull/20)）**：修复默认 `ui_language = "auto"` 下警频说话人标签、战术卡时间/状态词、设置面板与通知回退英文的问题。在 `leonida-core` 统一实现 15 国系统语言探测（Windows 读取 `GetUserDefaultUILanguage()`，Linux 读取 `LC_ALL` / `LC_MESSAGES` / `LANG`），ASI、PengVIn 与安装器共享同一套解析路径。
+- **歌词三区自动对齐与按行数自适应高度（[#18](https://github.com/Rakanrkk/LeonidaSub/issues/18)）**：在 `End` 布局预览拖动歌词框时，按水平位置自动切换左对齐（贴左边缘）、居中对齐与右对齐，并同步调整背景渐变与歌名/均衡器方向；歌词框高度随 `max_visible_lines` 与字号动态缩放，1–2 行去掉多余上下留白并居中显示，支持紧贴屏幕顶部或底部居中放置（DComp、ViceHook 与 Linux PengVIn 全端一致）。
+- **警情战术板手动拖动与仅字幕模式完善（[#18](https://github.com/Rakanrkk/LeonidaSub/issues/18)、[#19](https://github.com/Rakanrkk/LeonidaSub/issues/19)）**：`End` 预览新增战术板拖拽框，支持左键拖动、右键归位，并在 `\` → **布局**页提供「战术板左右 / 上下位置」（`card_offset_x` / `card_offset_y`）；手动定位后不再随歌词自动左右翻转，切换**警务 → 战术板位置**预设或**重置全部布局**会归零偏移。将「歌词字号 / 歌词背景浓度」归入**样式**页，保持各页不超 12 行。同时关闭**战术板**与**事件横幅**可仅保留警情字幕，并在预览中隐藏战术板拖拽框。
+
+### Auto-aligned compact lyrics, draggable police board and system UI language fix
+
+Upgrade directly from v1.2.0 or earlier to keep your settings and subtitle library. Thanks to [@Coalmeow](https://github.com/Coalmeow) for [#20](https://github.com/Rakanrkk/LeonidaSub/pull/20), and [@zhangjisheng1990](https://github.com/zhangjisheng1990) ([#18](https://github.com/Rakanrkk/LeonidaSub/issues/18)) and [@qq571935385](https://github.com/qq571935385) ([#19](https://github.com/Rakanrkk/LeonidaSub/issues/19)) for the feedback.
+
+- **Honor system UI language for `ui_language = "auto"` ([#20](https://github.com/Rakanrkk/LeonidaSub/pull/20))**: Fixes default `auto` falling back to English on police dispatch speaker labels, tactical board timestamps/headlines, settings panels, and notifications. Unifies 15-locale OS detection (`GetUserDefaultUILanguage()` on Windows, `LC_ALL` / `LC_MESSAGES` / `LANG` on Linux) in `leonida-core` across ASI, PengVIn, and Setup.
+- **Auto-aligned lyrics and dynamic line-count height ([#18](https://github.com/Rakanrkk/LeonidaSub/issues/18))**: Dragging lyrics in the `End` layout preview automatically switches text, gradient veil, and header/equalizer alignment across left, center, and right zones. Lyrics box height now scales with `max_visible_lines` and `font_scale` so 1–2 lines sit centered in a compact box flush against the top or bottom screen edge across DComp, ViceHook, and Linux PengVIn.
+- **Draggable police tactical board and captions-only polish ([#18](https://github.com/Rakanrkk/LeonidaSub/issues/18), [#19](https://github.com/Rakanrkk/LeonidaSub/issues/19))**: Adds mouse dragging and right-click reset for the police tactical board in `End` preview, plus **Board · horizontal / vertical** (`card_offset_x` / `card_offset_y`) on the **Layout** tab (moving lyrics text size and background to **Appearance** so every tab stays within 12 rows). Manual placement disables auto-flip opposite lyrics; switching **Board position** presets or **Reset all layouts** clears offsets. Disabling both **Tactical board** and **Event banner** keeps dispatch captions only and hides the board preview frame.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v1.2.0 (2026-12-28)
 
 ### 原生对白动态避让、增量字幕补丁与跨平台稳定性升级

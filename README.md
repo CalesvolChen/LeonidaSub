@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** adds read-only native dialogue avoidance, flashing-star dispatch and lock-free head-bone precision fixes, Linux PengVIn system/custom font and Steam Deck improvements, and upstream `v1.4.2` per-channel incremental patch updates. Press **End** to drag radio, lyrics and dispatch frames. [Layout controls](docs/settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** fixes system UI language detection for `ui_language = "auto"` (#20), adds auto-aligned lyrics (left/center/right) with dynamic compact height for 1–2 lines (#18), and makes the police tactical board draggable in **End** preview alongside radio, lyrics, and dispatch frames (#18, #19). [Layout controls](docs/settings.md#layout)
 
 Out of the box, GTA VI only captions main story dialogue and cutscenes—car radio hosts and news breaks, hundreds of song lyrics, street conversations you walk past, and police radio chatter during pursuits all play without subtitles.
 

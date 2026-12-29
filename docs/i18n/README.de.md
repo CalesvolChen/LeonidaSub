@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — schreibgeschützte dynamische Ausweichlogik für native Dialoge, Fixes für den Polizeifunk bei blinkenden Sternen und lock-freie Kopfknochen-Verankerung, Linux-PengVIn-System-/Benutzerschriften und Steam-Deck-Verbesserungen sowie inkrementelle Kanal-Patches aus Upstream `v1.4.2`. Einstellungen schließen und **End** drücken, um Radio-, Songtext- und Polizeifunk-Rahmen zu verschieben. [Layout-Einstellungen](../settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — Fix für die Systemsprachenerkennung bei `ui_language = "auto"` (#20), automatisch ausgerichtete Songtexte (links/mitte/rechts) mit dynamischer kompakter Höhe für 1–2 Zeilen (#18) sowie verschiebbare Polizei-Taktiktafel in der **End**-Vorschau neben Radio-, Songtext- und Polizeifunk-Rahmen (#18, #19). [Layout-Einstellungen](../settings.md#layout)
 
 Von Haus aus untertitelt GTA VI nur Hauptstory-Dialoge und Zwischensequenzen — Radiomoderatoren und Nachrichten, hunderte Songtexte, Straßengespräche im Vorbeigehen und der Polizeifunk bei Verfolgungsjagden bleiben ohne Untertitel.
 

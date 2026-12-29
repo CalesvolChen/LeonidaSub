@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.0)** — dynamiczne omijanie natywnych dialogów w trybie tylko do odczytu, poprawki radia policyjnego podczas migających gwiazdek i bezblokadowego śledzenia kości głowy, obsługa czcionek systemowych/własnych Linux PengVIn i Steam Deck oraz przyrostowe aktualizacje per kanał z `v1.4.2`. Zamknij ustawienia i naciśnij **End**, aby przeciągać ramki radia, tekstów piosenek i policji. [Ustawienia układu](../settings.md#layout)
+> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — poprawka wykrywania języka systemowego interfejsu dla `ui_language = "auto"` (#20), automatyczne wyrównywanie tekstów piosenek (lewo/środek/prawo) i dynamiczna kompaktowa wysokość dla 1–2 linii (#18) oraz przeciągana tablica taktyczna policji w podglądzie **End** obok ramek radia, tekstów i dyspozytora (#18, #19). [Ustawienia układu](../settings.md#layout)
 
 Domyślnie GTA VI wyświetla napisy wyłącznie do głównego wątku i przerywników filmowych — prowadzący i wiadomości w radiu, setki tekstów piosenek, rozmowy przechodniów na ulicy i komunikaty policyjne podczas pościgów nie mają żadnych napisów.
 
