@@ -502,6 +502,7 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+ "windows",
 ]
 
 [[package]]

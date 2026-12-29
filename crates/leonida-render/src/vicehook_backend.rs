@@ -796,7 +796,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         let opacity = cfg.render.opacity.clamp(0.0, 1.0);
 
         let sub_locale = Locale::resolve(&cfg.general.language, "en");
-        let ui_locale = Locale::resolve(&cfg.general.ui_language, "en");
+        let ui_locale = Locale::resolve_system(&cfg.general.ui_language);
         let dialogue_lines = snap.effective_dialogue_lines();
 
         if snap.visible && cfg.npc.display != ChannelDisplayMode::Off {

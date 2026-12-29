@@ -62,6 +62,6 @@
 
 `[police]` 中的 `caption_trigger` 优先于旧键 `show_ambient_captions`。只有旧键时，`true` 对应 `always`，`false` 对应 `wanted_only`。两个键都没有时默认 `auto`。
 
-参照[配置示例](../LeonidaSub.example.toml)，在 `[general]` 中用 `ui_language` 设置界面语言，可选 `auto` 或任意 15 门支持的 BCP-47 标签（`en`、`zh-Hans`、`zh-Hant`、`ja`、`ko`、`ru`、`fr`、`de`、`it`、`pl`、`pt-BR`、`es`、`es-419`、`th`、`tr`）。字幕语言由 `language` 单独控制，默认 `zh-Hans`。手柄默认按 **`LB + RB + 方向键下`**（PS `L1 + R1 + ↓`）开关设置面板，可在 **快捷键 → 手柄开关面板** 切换预设或关闭，也可在 `LeonidaSub.toml` 的 `[hotkeys] panel_pad_mask` 中配置（设为 `0` 关闭）。面板打开时支持手柄导航：`DPAD_UP/DOWN` 选行、`DPAD_LEFT/RIGHT` 调整、`LB/RB` 换页、`A` 确认、`B` 关闭。如果旧配置已经占用 `\`，请在 `[hotkeys]` 中给 `panel_vk` 指定一个空闲的 Windows 虚拟键码。
+参照[配置示例](../LeonidaSub.example.toml)，在 `[general]` 中用 `ui_language` 设置界面语言，可选 `auto` 或任意 15 门支持的 BCP-47 标签（`en`、`zh-Hans`、`zh-Hant`、`ja`、`ko`、`ru`、`fr`、`de`、`it`、`pl`、`pt-BR`、`es`、`es-419`、`th`、`tr`）。`auto` 跟随系统界面语言（Windows 显示语言，Linux 下按 `LC_ALL` / `LC_MESSAGES` / `LANG` 顺序读取，均不支持时回退英文），作用于设置面板、通知提示以及警频字幕和状态卡上的界面标签。字幕语言由 `language` 单独控制，默认 `zh-Hans`。手柄默认按 **`LB + RB + 方向键下`**（PS `L1 + R1 + ↓`）开关设置面板，可在 **快捷键 → 手柄开关面板** 切换预设或关闭，也可在 `LeonidaSub.toml` 的 `[hotkeys] panel_pad_mask` 中配置（设为 `0` 关闭）。面板打开时支持手柄导航：`DPAD_UP/DOWN` 选行、`DPAD_LEFT/RIGHT` 调整、`LB/RB` 换页、`A` 确认、`B` 关闭。如果旧配置已经占用 `\`，请在 `[hotkeys]` 中给 `panel_vk` 指定一个空闲的 Windows 虚拟键码。
 
 ASI 插件约每秒检查一次配置文件。原生 PengVIn 插件在加载时读取配置。两者保存时都会保留注释和其他设置。若文件有误或写入时发生外部改动，请查看 `LeonidaSub.probe.log`，修正后重试。更换字体后需重载插件。原地替换字幕库后，可以绑定并使用**重新加载配置和字幕库**，也可以重载插件。

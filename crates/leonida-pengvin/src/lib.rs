@@ -19,7 +19,7 @@ use hud::PengvinHud;
 use leonida_core::config::{AutoUpdateMode, ChannelDisplayMode, ConfigWatcher, LeonidaConfig};
 use leonida_core::controls::{Chord, ALT, CTRL, SHIFT};
 use leonida_core::diag::{format_diagnostic_report, ChannelHealth, DiagnosticReportInput};
-use leonida_core::i18n::{Locale, Message};
+use leonida_core::i18n::{system_locale, Locale, Message};
 use leonida_core::panel::{Event as PanelEvent, PanelView, Settings};
 use leonida_core::placement::Edit;
 use leonida_core::snapshot::HudSnapshot;
@@ -420,7 +420,7 @@ impl PluginState {
         if let Err(err) = result {
             rt.config = rt.saved.clone();
             rt.settings.save_failed();
-            let locale = Locale::resolve(&rt.config.general.ui_language, "en");
+            let locale = Locale::resolve_system(&rt.config.general.ui_language);
             self.host
                 .handle()
                 .toast(locale.text(Message::SaveError), 3000);
@@ -478,7 +478,7 @@ impl PluginState {
             issues_url: "https://github.com/Rakanrkk/LeonidaSub/issues".to_owned(),
         };
         let report = format_diagnostic_report(&input);
-        let loc = Locale::resolve(&rt.config.general.ui_language, "en");
+        let loc = Locale::resolve_system(&rt.config.general.ui_language);
         match std::fs::write(&diag_path, report) {
             Ok(()) => {
                 rt.panel_notice = Some((Message::DiagSaved, false));
@@ -641,7 +641,7 @@ impl PluginState {
                     preview_active,
                 );
             } else if preview_active {
-                let loc = Locale::resolve(&config.general.ui_language, "en");
+                let loc = Locale::resolve_system(&config.general.ui_language);
                 *snapshot = HudSnapshot {
                     visible: true,
                     probe_status: Some(format!("LeonidaSub  ·  {}", loc.text(Message::Preview))),
@@ -666,9 +666,11 @@ impl PluginState {
                 .as_ref()
                 .map(|db| &db.stats.channel_languages)
                 .unwrap_or(&empty);
-            let mut view = rt.settings.view(&rt.config, "en", channels);
+            let mut view = rt
+                .settings
+                .view(&rt.config, system_locale().bcp47(), channels);
             if let Some((msg, is_err)) = rt.panel_notice {
-                let loc = Locale::resolve(&rt.config.general.ui_language, "en");
+                let loc = Locale::resolve_system(&rt.config.general.ui_language);
                 view.notice = Some((loc.text(msg), is_err));
             }
             Some(view)
@@ -833,7 +835,7 @@ impl PluginState {
             if manual {
                 task.promote_to_manual();
                 rt.panel_notice = Some((Message::UpdateChecking, false));
-                let loc = Locale::resolve(&rt.config.general.ui_language, "en");
+                let loc = Locale::resolve_system(&rt.config.general.ui_language);
                 self.host
                     .handle()
                     .toast(loc.text(Message::UpdateChecking), 2500);
@@ -863,7 +865,7 @@ impl PluginState {
         if let Some(finished) = rt.updater_task.take() {
             finished.join();
         }
-        let loc = Locale::resolve(&rt.config.general.ui_language, "en");
+        let loc = Locale::resolve_system(&rt.config.general.ui_language);
         match outcome {
             UpdateOutcome::Updated { .. } => {
                 rt.panel_notice = Some((Message::UpdateApplied, false));

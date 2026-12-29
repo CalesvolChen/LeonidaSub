@@ -2206,7 +2206,7 @@ pub fn draw_hud_layers(
     if width <= 0.0 || height <= 0.0 {
         return Ok(());
     }
-    let ui_locale = Locale::resolve(&cfg.general.ui_language, "en");
+    let ui_locale = Locale::resolve_system(&cfg.general.ui_language);
     let settings = || {
         if let Some(panel) = &snap.settings {
             crate::settings::draw(ctx, text, display, panel, width, height, ui_locale)

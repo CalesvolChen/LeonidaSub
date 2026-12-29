@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Locale {
     En,
@@ -98,6 +100,11 @@ impl Locale {
             Self::Th => 13,
             Self::Tr => 14,
         }
+    }
+
+    /// Resolves an interface language setting, following the OS UI language when `auto` or blank.
+    pub fn resolve_system(setting: &str) -> Self {
+        resolve_ui(setting, system_locale())
     }
 
     pub fn resolve(setting: &str, system: &str) -> Self {
@@ -460,6 +467,78 @@ messages! {
     SetupProceedPrompt: ["Proceed with installation?", "是否开始安装？", "是否開始安裝？", "インストールを開始しますか？", "설치를 진행할까요?", "Начать установку?", "Lancer l'installation ?", "Installation starten?", "Avviare l'installazione?", "Rozpocząć instalację?", "Iniciar instalação?", "¿Iniciar instalación?", "¿Iniciar instalación?", "ดำเนินการติดตั้งหรือไม่?", "Kuruluma devam edilsin mi?"];
 }
 
+fn resolve_ui(setting: &str, system: Locale) -> Locale {
+    let trimmed = setting.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        system
+    } else {
+        Locale::resolve(trimmed, "en")
+    }
+}
+
+/// Returns the host OS UI locale mapped onto the 15 supported interface locales.
+pub fn system_locale() -> Locale {
+    static SYSTEM_LOCALE: OnceLock<Locale> = OnceLock::new();
+    *SYSTEM_LOCALE.get_or_init(detect_system_locale)
+}
+
+#[cfg(windows)]
+fn detect_system_locale() -> Locale {
+    locale_from_lang_id(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
+#[cfg(not(windows))]
+fn detect_system_locale() -> Locale {
+    locale_from_env(|key| std::env::var(key).ok())
+}
+
+// Keep LANGID mapping aligned with the installer's system locale detection.
+#[cfg(any(windows, test))]
+fn locale_from_lang_id(lang_id: u16) -> Locale {
+    let primary = lang_id & 0x03ff;
+    let sub = (lang_id >> 10) & 0x3f;
+    match primary {
+        0x04 => match sub {
+            0x01 | 0x03 | 0x05 => Locale::ZhHant,
+            _ => Locale::ZhHans,
+        },
+        0x11 => Locale::Ja,
+        0x12 => Locale::Ko,
+        0x19 => Locale::Ru,
+        0x0c => Locale::Fr,
+        0x07 => Locale::De,
+        0x10 => Locale::It,
+        0x15 => Locale::Pl,
+        0x16 => Locale::PtBr,
+        0x0a => {
+            if sub == 0x01 || sub == 0x03 {
+                Locale::Es
+            } else {
+                Locale::Es419
+            }
+        }
+        0x1e => Locale::Th,
+        0x1f => Locale::Tr,
+        _ => Locale::En,
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn locale_from_env(get: impl Fn(&str) -> Option<String>) -> Locale {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Some(val) = get(key) {
+            let clean = val.split('.').next().unwrap_or("").trim();
+            if !clean.is_empty()
+                && !clean.eq_ignore_ascii_case("C")
+                && !clean.eq_ignore_ascii_case("POSIX")
+            {
+                return Locale::resolve(clean, "en");
+            }
+        }
+    }
+    Locale::En
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +574,70 @@ mod tests {
         assert!(Locale::ZhHant.is_chinese());
         assert!(!Locale::Ja.is_chinese());
         assert!(!Locale::En.is_chinese());
+    }
+
+    #[test]
+    fn system_locale_resolution_honors_auto_and_explicit_overrides() {
+        assert_eq!(resolve_ui("auto", Locale::ZhHans), Locale::ZhHans);
+        assert_eq!(resolve_ui(" auto ", Locale::ZhHant), Locale::ZhHant);
+        assert_eq!(resolve_ui("", Locale::Ja), Locale::Ja);
+        assert_eq!(resolve_ui("auto", Locale::Es419), Locale::Es419);
+        assert_eq!(resolve_ui("zh-Hant", Locale::En), Locale::ZhHant);
+        assert_eq!(resolve_ui("en", Locale::ZhHans), Locale::En);
+
+        let langid_cases = [
+            (0x0804, Locale::ZhHans),
+            (0x1004, Locale::ZhHans),
+            (0x0404, Locale::ZhHant),
+            (0x0C04, Locale::ZhHant),
+            (0x1404, Locale::ZhHant),
+            (0x0409, Locale::En),
+            (0x0411, Locale::Ja),
+            (0x0412, Locale::Ko),
+            (0x0419, Locale::Ru),
+            (0x040C, Locale::Fr),
+            (0x0407, Locale::De),
+            (0x0410, Locale::It),
+            (0x0415, Locale::Pl),
+            (0x0416, Locale::PtBr),
+            (0x0C0A, Locale::Es),
+            (0x040A, Locale::Es),
+            (0x080A, Locale::Es419),
+            (0x041E, Locale::Th),
+            (0x041F, Locale::Tr),
+            (0x041D, Locale::En),
+        ];
+        for (lang_id, expected) in langid_cases {
+            assert_eq!(
+                locale_from_lang_id(lang_id),
+                expected,
+                "LANGID 0x{lang_id:04X}"
+            );
+        }
+
+        let env_lookup = |pairs: &[(&str, &str)]| {
+            let owned: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            locale_from_env(|key| owned.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()))
+        };
+        assert_eq!(env_lookup(&[("LC_ALL", "zh_CN.UTF-8")]), Locale::ZhHans);
+        assert_eq!(
+            env_lookup(&[("LC_ALL", "C.UTF-8"), ("LC_MESSAGES", "zh_TW.UTF-8")]),
+            Locale::ZhHant
+        );
+        assert_eq!(
+            env_lookup(&[("LC_MESSAGES", "POSIX"), ("LANG", "ja_JP.UTF-8")]),
+            Locale::Ja
+        );
+        assert_eq!(env_lookup(&[("LANG", "C")]), Locale::En);
+        assert_eq!(env_lookup(&[]), Locale::En);
+
+        let host = system_locale();
+        assert_eq!(Locale::resolve(host.bcp47(), "en"), host);
+        assert_eq!(Locale::resolve_system("auto"), host);
+        assert_eq!(Locale::resolve_system("zh-Hans"), Locale::ZhHans);
     }
 
     #[test]

@@ -95,7 +95,7 @@ pub(crate) struct PoliceView<'a> {
 
 impl<'a> PoliceView<'a> {
     pub(crate) fn from_hud(snap: &'a HudSnapshot, cfg: &LeonidaConfig) -> Self {
-        let locale = Locale::resolve(&cfg.general.ui_language, "en");
+        let locale = Locale::resolve_system(&cfg.general.ui_language);
         let mut view = Self::new_with_locale(&snap.police, &cfg.police, cfg.render.opacity, locale);
         if crate::lyrics::panel_visible(&snap.lyrics, &cfg.music, cfg.render.opacity) {
             let header = crate::lyrics::header_visible(&snap.lyrics, &cfg.music);
@@ -1186,5 +1186,48 @@ mod tests {
             PoliceView::from_hud(&snap, &cfg).anchor(),
             OverlayAnchor::TopRight
         );
+    }
+
+    #[test]
+    fn police_view_ui_language_auto_uses_system_locale_independently_of_subtitles() {
+        let mut snap = HudSnapshot::default();
+        snap.police.visible = true;
+        snap.police.caption_visible = true;
+        snap.police.caption_alpha = 1.0;
+        snap.police.caption_source = "Units respond to the scene".into();
+        snap.police.caption_translated = "各单位前往现场处置".into();
+        let mut cfg = LeonidaConfig::default();
+        cfg.general.ui_language = "auto".into();
+        cfg.general.language = "zh-Hans".into();
+        cfg.police.display = ChannelDisplayMode::TargetOnly;
+
+        let view = PoliceView::from_hud(&snap, &cfg);
+        let expected_locale = Locale::resolve_system("auto");
+        assert_eq!(view.locale(), expected_locale);
+        let expected_speaker = match expected_locale {
+            Locale::ZhHans => Some("警频"),
+            Locale::ZhHant => Some("警頻"),
+            _ => None,
+        };
+        if let Some(expected_speaker) = expected_speaker {
+            assert_eq!(
+                crate::radio::dispatch_speaker(view.locale()),
+                expected_speaker
+            );
+            assert_eq!(view.speech().0, ("各单位前往现场处置", None));
+            assert!(view.speech().1 > 0.0);
+        }
+
+        cfg.general.ui_language = "zh-Hans".into();
+        cfg.general.language = "en".into();
+        let view = PoliceView::from_hud(&snap, &cfg);
+        assert_eq!(view.locale(), Locale::ZhHans);
+        assert_eq!(crate::radio::dispatch_speaker(view.locale()), "警频");
+        assert_eq!(view.speech().0, ("各单位前往现场处置", None));
+
+        cfg.general.ui_language = "en".into();
+        let view = PoliceView::from_hud(&snap, &cfg);
+        assert_eq!(view.locale(), Locale::En);
+        assert_ne!(crate::radio::dispatch_speaker(view.locale()), "警频");
     }
 }

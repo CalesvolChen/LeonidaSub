@@ -9,7 +9,6 @@ use leonida_vicehook::ViceHook;
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
@@ -48,14 +47,6 @@ pub fn update(hotkeys: &HotkeysConfig, panel_open: bool) {
     if let Some(state) = KEYBOARD.lock().as_mut() {
         state.hotkeys = hotkeys.clone();
         state.panel_open = panel_open;
-    }
-}
-
-pub fn system_locale() -> &'static str {
-    if unsafe { GetUserDefaultUILanguage() } & 0x03ff == 4 {
-        "zh"
-    } else {
-        "en"
     }
 }
 

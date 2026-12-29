@@ -17,7 +17,7 @@ use crate::window::{find_game_window, resolve_module_dir, window_client_size};
 use leonida_core::config::{ConfigWatcher, LeonidaConfig, RenderBackend};
 use leonida_core::controls::Chord;
 use leonida_core::diag::{format_diagnostic_report, DiagnosticReportInput};
-use leonida_core::i18n::{Locale, Message};
+use leonida_core::i18n::{system_locale, Locale, Message};
 use leonida_core::panel::{Event, Settings};
 use leonida_core::placement::{Edit, LayoutEditor};
 use leonida_core::snapshot::HudSnapshot;
@@ -313,8 +313,7 @@ impl Session {
                     Err(err) => {
                         *self.overlay_config.write() = self.cfg.clone();
                         self.config_error("save layout", err);
-                        let locale =
-                            Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+                        let locale = Locale::resolve_system(&self.cfg.general.ui_language);
                         self.current_snap.probe_status =
                             Some(locale.text(Message::SaveError).to_owned());
                     }
@@ -582,7 +581,7 @@ impl Session {
         if events.is_empty() {
             return;
         }
-        let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+        let locale = Locale::resolve_system(&self.cfg.general.ui_language);
         for ev in events {
             match ev {
                 UpdaterEvent::Updated { latest, .. } => {
@@ -822,7 +821,7 @@ impl Session {
         }
 
         if smoke_on && self.current_snap.probe_status.is_none() {
-            let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+            let locale = Locale::resolve_system(&self.cfg.general.ui_language);
             let message = if self.current_snap.layout_cursor.is_some() {
                 Message::LayoutGuide
             } else {
@@ -839,11 +838,11 @@ impl Session {
                 .map(|db| &db.stats.channel_languages);
             let mut view = self.settings.view(
                 &self.cfg,
-                input::system_locale(),
+                system_locale().bcp47(),
                 channels.unwrap_or(&Default::default()),
             );
             if let Some((msg, is_err)) = self.diag_notice {
-                let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+                let locale = Locale::resolve_system(&self.cfg.general.ui_language);
                 view.notice = Some((locale.text(msg), is_err));
             }
             self.current_snap.settings = Some(view);

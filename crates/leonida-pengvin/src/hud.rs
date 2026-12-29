@@ -265,7 +265,7 @@ impl PengvinHud {
             if let Some((nx, ny)) = snapshot.layout_cursor.filter(|_| panel.is_none()) {
                 crate::layout::draw(overlay, cfg);
                 crate::layout::draw_cursor(overlay, nx, ny);
-                let locale = Locale::resolve(&cfg.general.ui_language, "en");
+                let locale = Locale::resolve_system(&cfg.general.ui_language);
                 self.draw_label(
                     overlay,
                     SLOT_LAYOUT_GUIDE,
