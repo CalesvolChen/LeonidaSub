@@ -17,7 +17,7 @@ leonida-probe = { path = "../leonida-probe" }
 leonida-render = { path = "../leonida-render" }
 leonida-vicehook = { path = "../leonida-vicehook" }
 parking_lot.workspace = true
-windows = { workspace = true, features = ["Win32_UI_Input_Ime", "Win32_System_Diagnostics_Debug"] }
+windows = { workspace = true, features = ["Win32_Media_Multimedia", "Win32_UI_Input_Ime", "Win32_System_Diagnostics_Debug"] }
 
 [dev-dependencies]
 png = "0.18"

@@ -134,6 +134,7 @@ impl PauseWatch {
         if self.timer.0 != 0 {
             unsafe {
                 SetThreadpoolTimer(self.timer, None, 0, 0);
+                WaitForThreadpoolTimerCallbacks(self.timer, true);
             }
         }
     }

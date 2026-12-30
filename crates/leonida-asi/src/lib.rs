@@ -337,13 +337,13 @@ impl Session {
             self.last_pad_buttons = 0;
             return Vec::new();
         }
-        let Some(buttons) = vh
-            .get_pad_state()
-            .map(|p| p.buttons)
-            .or_else(input::poll_xinput_buttons)
-        else {
+        let vh_pad = vh.get_pad_state().map(|p| p.buttons);
+        let xinput_pad = input::poll_xinput_buttons();
+        let winmm_pad = input::poll_winmm_playstation_buttons();
+        if vh_pad.is_none() && xinput_pad.is_none() && winmm_pad.is_none() {
             return Vec::new();
-        };
+        }
+        let buttons = vh_pad.unwrap_or(0) | xinput_pad.unwrap_or(0) | winmm_pad.unwrap_or(0);
         let prev = self.last_pad_buttons;
         self.last_pad_buttons = buttons;
 

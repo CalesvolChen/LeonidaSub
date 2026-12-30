@@ -271,14 +271,22 @@ def child_fds():
     run_until(plugin, "subtitle + tactical card rendered via pixel textures", lambda: tex_stats()["nonzero_creates"] >= 2 and tex_stats()["live"] >= 2)
     assert not ui.FindWindowW("LeonidaSubDCompOverlay", None)
 
-    # Open settings panel & change a setting to trigger setTexturePixels update
+    # Open settings panel & change selection to verify texture recreation without setTexturePixels
     hook.hotkey(220)
     run_until(plugin, "settings panel created", lambda: tex_stats()["live"] >= 3)
-    before_sets = tex_stats()["sets"]
+    before = tex_stats()
     hook.hotkey(34)  # PageDown to move selection
-    run_until(plugin, "settings panel updated via setTexturePixels", lambda: tex_stats()["sets"] > before_sets and tex_stats()["nonzero_sets"] > 0)
+    run_until(
+        plugin,
+        "settings panel recreated on selection change",
+        lambda: tex_stats()["creates"] > before["creates"]
+        and tex_stats()["releases"] > before["releases"]
+        and tex_stats()["nonzero_creates"] > before["nonzero_creates"],
+    )
+    assert tex_stats()["sets"] == before["sets"], f"expected no setTexturePixels calls: {tex_stats()}"
+    before_close_releases = tex_stats()["releases"]
     hook.hotkey(220)
-    run_until(plugin, "settings panel texture released", lambda: tex_stats()["releases"] >= 1)
+    run_until(plugin, "settings panel texture released", lambda: tex_stats()["releases"] > before_close_releases)
 
     # Clear wanted -> hide caption & card -> all textures released
     hook.set_wanted(0)
