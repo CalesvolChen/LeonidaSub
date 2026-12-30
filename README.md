@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** fixes system UI language detection for `ui_language = "auto"` (#20), adds auto-aligned lyrics (left/center/right) with dynamic compact height for 1–2 lines (#18), makes the police tactical board draggable in **End** preview alongside radio, lyrics, and dispatch frames (#18, #19), and adds cross-platform uninstall (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [Layout controls](docs/settings.md#layout)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** overhauls VRR/frame-pacing and adds DX12 `presentRegister` per-present overhead drawing (ViceHook 0.35+), fixes `vicehook` texture refresh and panel reset, adds native Windows DualSense/DS4 support, natural panel keys (`↑/↓/←/→/Enter/Tab/Esc`), and `native/` runner layouts (#21). [Layout controls](docs/settings.md#layout)
 
 Out of the box, GTA VI only captions main story dialogue and cutscenes—car radio hosts and news breaks, hundreds of song lyrics, street conversations you walk past, and police radio chatter during pursuits all play without subtitles.
 
@@ -191,11 +191,11 @@ Target game executable: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`, P
 | **`auto` (default)** | Picks by environment with automatic fallback | Native Windows picks `dcomp` (fallback `single_swapchain → layered → vicehook`); Wine/Proton and macOS FDS/WinMac pick `vicehook` | Follows active backend |
 | **`dcomp`** (lowest overhead on native Windows) | Dedicated background thread + GPU Direct2D + DirectComposition multi-layer visuals | Zero game-script blocking (`Present(0, DO_NOT_WAIT)`); GPU sub-layer animation for 144/240 Hz lyrics and overhead movement without redrawing the main 4K buffer; HDR support (`BGRA8` MPO in `auto` HDR) | No (use Window/Display Capture) |
 | **`single_swapchain`** | Dedicated background thread + GPU Direct2D + single swapchain | Up to 240 Hz and HDR; slightly higher cost than `dcomp` because moving overhead captions or scrolling lyrics redraws the full swapchain; fallback for drivers with multi-layer quirks | No |
-| **`vicehook`** | Synchronous on game script fiber + CPU WIC/D2D offscreen rasterization + tight sub-rectangle textures (`createTextureFromPixels` + `releaseTexture`) | Recreates a slot only when text/style changes (zero uploads while idle, moving, or fading); smallest VRAM footprint, supports Wine/Proton/Gamescope, macOS, and exclusive fullscreen; SDR only, no GPU easing, and frequent text changes cost game-thread time | Yes (when `in_frame=1` is set in `ViceHook.ini`) |
+| **`vicehook`** | Synchronous on game script fiber + CPU WIC/D2D offscreen rasterization + tight sub-rectangle textures (`createTextureFromPixels` + `releaseTexture`); on hosts supporting `presentRegister` (ViceHook 0.35+ with `in_frame=1`), overhead captions automatically draw per-present via `D3D11On12` + `Direct2D` | Recreates a slot only when text/style changes (zero uploads while idle, moving, or fading); `presentRegister` locks overhead captions to native game VRR frame rate with zero external HWND (ideal for VRR monitors); smallest VRAM footprint, supports Wine/Proton/Gamescope, macOS, and exclusive fullscreen; SDR only | Yes (when `in_frame=1` is set in `ViceHook.ini`) |
 | **`layered`** | Dedicated background thread + full-screen `UpdateLayeredWindow` | Hard-capped at 60 FPS, SDR only; highest composition cost on Windows, last-resort fallback to bypass DComp/MPO washout or flicker | No |
 | **PengVIn Vulkan** (Linux `.so`) | `cosmic-text` shaping + `Overlay::canvas_draw` | Native Linux `PengVIn` renderer with zero Windows font dependencies; renders CJK, Thai, Cyrillic, and Latin scripts cleanly | Yes (composited inside the game's Vulkan frame) |
 
-On native Windows, leave it on `auto` (`dcomp`) for the lowest overhead, highest smoothness (up to 240 Hz), and HDR; only switch to `vicehook` for OBS Game Capture (`in_frame=1`), exclusive fullscreen, or Wine/macOS.
+On native Windows, leave it on `auto` (`dcomp`) for the lowest overhead, highest smoothness (up to 240 Hz, now suppressing idle/stationary commits), and HDR. For VRR monitors wanting zero external HWND or OBS Game Capture, use `vicehook` (`in_frame=1` on ViceHook 0.35+); also use `vicehook` for exclusive fullscreen or Wine/macOS.
 
 ---
 
@@ -241,7 +241,7 @@ Building a translation pack for another language? Run `leonidasub-pack verify-pa
 
 | Key / Input | Action |
 | --- | --- |
-| `\` (Backslash) | Open or close the six-tab [in-game settings panel](docs/settings.md) (`End` switches tabs, `PgUp` / `PgDn` select rows, `-` / `=` adjust or bind) |
+| `\` (Backslash) | Open or close the six-tab [in-game settings panel](docs/settings.md) (`Tab` / `Shift+Tab` switches tabs, `↑ / ↓` selects rows, `← / →` adjusts, `Enter` confirms, `Esc` closes or cancels, `Backspace / Delete` unbinds; `End`, `PgUp/PgDn`, `- / =` still work) |
 | **Gamepad Open & Nav** | **`LB + RB + D-Pad Down`** (PS `L1 + R1 + ↓`, "bumpers + down/subtitles"; change preset or disable under **Shortcuts → Gamepad open**) opens or closes the settings panel anytime; while open, `D-Pad Up/Down` selects rows, `D-Pad Left/Right` adjusts, `LB` / `RB` switches tabs, `A` (Cross) confirms, and `B` (Circle) goes back/closes; completely untouched while closed |
 | **PengVIn Menu** | On native Linux `PengVIn`, options and keybinds are also available under **Settings → PengVIn → Mods → LeonidaSub** |
 | `End` | Open or close layout preview. Drag to move a frame and right-click to reset it. |

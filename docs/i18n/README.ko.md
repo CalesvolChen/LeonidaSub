@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` 시스템 UI 언어 인식 수정(#20), 가사 자동 정렬(좌/중/우) 및 1–2줄 동적 컴팩트 높이 추가(#18), **End** 미리보기에서 라디오·가사·배차 창과 함께 경찰 전술 보드도 드래그 이동 가능(#18, #19), 크로스 플랫폼 제거 지원(`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [레이아웃 설정](../settings.md#layout)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — `vicehook` 텍스처 갱신 및 백엔드 전환 시 패널 초기화 오류 수정, Windows 네이티브 DualSense/DS4 컨트롤러 지원(DS4Windows 불필요), `native/` 런처 래퍼 구조 지원(#21). [레이아웃 설정](../settings.md#layout)
 
 GTA VI 기본 버전은 메인 스토리 대화와 컷신에만 자막을 제공합니다. 차량 라디오 DJ 토크와 뉴스, 수백 곡의 노래 가사, 거리를 지나치는 보행자의 대화, 추격전 중 경찰 무전은 모두 자막 없이 재생됩니다.
 
@@ -181,7 +181,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | **`dcomp`** | 멀티 레이어 DirectComposition | Windows 11 기본 권장. 머리 위 자막과 스크롤 가사를 전용 144 Hz 레이어로 구동하며 자동/고정 nit HDR 페이퍼 화이트 지원 | 미지원(창/디스플레이 캡처 사용) |
 | **`single_swapchain`** | 단일 스왑체인 DirectComposition | 멀티 서피스 하위 레이어 이슈가 있는 GPU 드라이버용 폴백 | 미지원 |
 | **`layered`** | Win32 `UpdateLayeredWindow` | DirectComposition 및 DWM Flip 파이프라인을 우회해 드라이버별 오버레이 물빠짐이나 깜빡임 방지 | 미지원 |
-| **`vicehook`** | 오프스크린 WIC/D2D + `setTexturePixels` 부분 사각형 캐시 | 활성 자막/카드별 최소 사각형 텍스처를 캐시(텍스트 변경 시에만 픽셀 재업로드, 이동·페이드 중 업로드 없음). Wine/Proton/Gamescope, macOS Metal, 독점 전체 화면용 | 지원(`ViceHook.ini`에 `in_frame=1` 설정 시) |
+| **`vicehook`** | 오프스크린 WIC/D2D + 부분 사각형 텍스처(`createTextureFromPixels` + `releaseTexture`) | 텍스트/스타일 변경 시에만 슬롯을 재생성(대기·이동·페이드 중 업로드 없음). Wine/Proton/Gamescope, macOS Metal, 독점 전체 화면용 | 지원(`ViceHook.ini`에 `in_frame=1` 설정 시) |
 | **PengVIn Vulkan**(Linux `.so`) | `cosmic-text` 셰이핑 + `Overlay::canvas_draw` | Windows 폰트 의존성이 없는 Linux `PengVIn` 네이티브 렌더러. 한중일, 태국어, 키릴, 라틴 문자를 선명하게 렌더링 | 지원(게임 Vulkan 프레임 내 합성) |
 
 ---

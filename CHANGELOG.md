@@ -1,5 +1,33 @@
 # Changelog · 更新记录
 
+## v1.2.2 (2026-12-30)
+
+### ViceHook 后端刷新与 DualSense 原生手柄修复、`native/` 运行层启动器支持
+
+从 v1.2.1 或更早版本直接升级即可，保留现有配置与字幕库。感谢 [@Coalmeow](https://github.com/Coalmeow) 贡献 [#21](https://github.com/Rakanrkk/LeonidaSub/pull/21)，以及 `threm` 提供的社区 VRR 补丁思路。
+
+- **VRR / 帧率与路人头顶字幕丝滑度全面治理**：修复 `DComp` 静止路人每帧无条件 144/240 Hz `Commit()`、`SingleSwapchain` / `Layered` 静态歌词持续全屏重绘、隐藏覆盖层未解绑 DComp 视觉树等问题并改用 `FLIP_DISCARD`；全后端路人头顶插值升级为延迟单调三次 Hermite 插值（消除转视角急停/反打晃动）；在 `vicehook` 后端且宿主支持 `presentRegister`（如 ViceHook 0.35+）时，自动启用 `D3D11On12` + `Direct2D` 逐帧直绘路人头顶字幕（无外部窗口、100% 跟随游戏原生 VRR 帧率，不支持时自动回退像素纹理）。
+- **设置面板自然快捷键**：面板内新增 `↑ / ↓` 选行、`← / →` 调整、`Enter` 确认、`Tab` / `Shift+Tab` 换页、`Esc` 关闭面板或取消快捷键录制、`Backspace` / `Delete` 解绑（原有 `PgUp` / `PgDn` / `-` / `=` / `End` 全部保留兼容），同步更新面板底部提示与设置文档截图。
+
+- **修复切到 `vicehook` 后端后的界面刷新与面板误关**：`VicehookRenderer` 在内容变更时统一改为 `releaseTexture` + `createTextureFromPixels` 重建局部纹理（静止、移动与淡入淡出仍命中内容哈希零重建），彻底解决部分宿主 `ViceHook.dll`（如 LARP Sandwich）下 `setTexturePixels` 原位刷新未上屏导致面板同尺寸操作卡死的问题；切换后端或关闭 `OverlayHost` 时立即解除 `PauseWatch` 定时并等待回调收尾，修复切到 `vicehook` 360 ms 后面板被误关并重置的问题；`input::attach` 重绑窗口时保留 `panel_open` 状态，`SettingsPanel` 哈希纳入 `ui_locale`。
+- **原生 Windows DualSense / DualShock 4 手柄支持**：修复宿主 `getPadState` 返回全 0 时阻塞回退的问题，改为按位合并 `getPadState | XInput | WinMM`；新增 `winmm.dll`（`joyGetPosEx`）原生 Sony DualSense / DualSense Edge / DualShock 4 读取与 2 秒热插拔刷新，无需 DS4Windows 或 Steam Input 即可直接使用 `L1 + R1 + ↓` 开关面板及方向键 / `L1` / `R1` / `✕` / `○` 导航。
+- **支持 `native/` 运行层包装目录（[#21](https://github.com/Rakanrkk/LeonidaSub/pull/21)）**：`discovery`、`install`、`update`、电台补索引与 Setup 修复均支持将运行器放在 `<game>/native/` 下的启动器（`native/plugins` 纯 VISE、`native/mods` 与 `native/bin/mods`），复用同级 `native/LeonidaSub/db` 并沿 4 级祖先与 `game-dir.txt` 定位 `audio.rpf`；显式配置的 `general.db_dir` 与运行时/`doctor` 保持独占一致，避免空本地目录遮蔽真实库；同步加固 `running()` 对 `VisePure` 进程检测与 Setup 卸载禁用插件（`.off` / `.disabled`）的真实路径去重与符号链接防护。
+- **渲染后端性能说明**：在 README 与设置文档中补全四后端的线程、显存、帧率上限与适用场景对比（原生 Windows 优先 `auto` / `dcomp`，开销最低）。
+
+### ViceHook refresh & native DualSense fixes, and `native/` runner layout support
+
+Upgrade directly from v1.2.1 or earlier to keep your settings and subtitle library. Thanks to [@Coalmeow](https://github.com/Coalmeow) for [#21](https://github.com/Rakanrkk/LeonidaSub/pull/21) and `threm` for the community VRR patch idea.
+
+- **VRR, frame-pacing & overhead smoothness overhaul**: Fixes unconditional 144/240 Hz `DComp` `Commit()` on stationary pedestrians, continuous full-screen redraws for static lyrics on `SingleSwapchain` / `Layered`, and hidden overlays not detaching the DComp visual tree, and switches to `FLIP_DISCARD`. Upgrades overhead tracking across all backends to delayed monotone cubic Hermite interpolation (eliminating whip/recoil on rapid camera turns and stops). On `vicehook` hosts exposing `presentRegister` (e.g. ViceHook 0.35+), automatically draws overhead captions per-present via `D3D11On12` + `Direct2D` (zero external window, locked to native game VRR frame rate; falls back to pixel textures when unsupported).
+- **Natural settings-panel keyboard controls**: Adds `↑ / ↓` to select rows, `← / →` to adjust, `Enter` to confirm, `Tab` / `Shift+Tab` to switch tabs, `Esc` to close the panel or cancel shortcut capture, and `Backspace` / `Delete` to unbind (retaining `PgUp` / `PgDn` / `-` / `=` / `End` compatibility), with updated panel footer hints and settings screenshots.
+
+- **ViceHook texture refresh & backend-switch fixes**: `VicehookRenderer` now releases and recreates changed sub-rectangle textures (`releaseTexture` + `createTextureFromPixels`) instead of calling `setTexturePixels` in place (keeping idle, movement, and fade frames at zero uploads), preventing frozen same-size updates (such as in-panel navigation) on host `ViceHook.dll` builds like LARP Sandwich where `setTexturePixels` does not refresh the GPU texture. Disarms `PauseWatch` cleanly when switching to `VicehookRenderer` so the settings panel is no longer dismissed and reset 360 ms after switching, preserves `panel_open` across window re-attach, and hashes `ui_locale` into `SettingsPanel`.
+- **Native Windows DualSense / DualShock 4 gamepad support**: Bitwise-merges `getPadState`, `XInput`, and a new `winmm.dll` (`joyGetPosEx`) Sony PlayStation controller reader (DualSense, DualSense Edge, DualShock 4, with 2 s hot-plug detection) so native USB/Bluetooth PlayStation controllers work for `L1 + R1 + ↓` panel toggling and menu navigation without DS4Windows or Steam Input.
+- **`native/` runner wrapper support ([#21](https://github.com/Rakanrkk/LeonidaSub/pull/21))**: Discovery, install, update language-pack sync, radio indexing, and Setup repair now support launchers wrapping `vise_core.dll` / `ViceHook.dll` inside `<game>/native/` (`native/plugins`, `native/mods`, `native/bin/mods`), reusing sibling `native/LeonidaSub/db` and locating `audio.rpf` up to 4 ancestors plus `game-dir.txt`. Enforces exclusive `general.db_dir` semantics, skips empty local dirs/language folders, detects running `VisePure` hosts, and hardens Setup uninstall path deduplication for `.off`/`.disabled` plugins and symlink guards for `--purge`.
+- **Backend comparison docs**: Documents thread model, overhead, VRAM, refresh ceilings, and recommendations across all four Windows render backends (`auto`/`dcomp` has the lowest overhead on native Windows).
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v1.2.1 (2026-12-29)
 
 ### 歌词自适应对齐与紧凑行高、战术板自由拖拽、系统界面语言修复

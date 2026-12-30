@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — 修正 `ui_language = "auto"` 的系統介面語言偵測（#20），新增歌詞自動對齊（左/中/右）與 1–2 行動態緊湊高度（#18），支援在 **End** 預覽中與電台、歌詞、警頻框一同拖曳警務戰術板（#18、#19），並補齊跨平台解除安裝支援（`leonidasub-pack uninstall`、`install.sh --uninstall`、`uninstall-leonidasub.bat`）。[版面設定](../settings.zh-CN.md#布局)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — 修正 `vicehook` 紋理重新整理與切換渲染後端時的面板重設，新增 Windows 原生 DualSense/DS4 控制器支援（無需 DS4Windows），並支援 `native/` 啟動器包裝配置（#21）。[版面設定](../settings.zh-CN.md#布局)
 
 GTA VI 原版只替主線劇情和過場動畫配了字幕——開車時電台主持人的閒聊與新聞插播、數百首歌曲的歌詞、街邊路人擦肩而過的對話，還有追捕時警用無線電裡的調度播報，遊戲裡原本都沒有字幕。
 
@@ -181,7 +181,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | **`dcomp`** | 多圖層 DirectComposition | Windows 11 日常首選；路人頭頂與捲動歌詞使用獨立 144 Hz 圖層，支援 HDR 紙白亮度自動跟隨或固定尼特值 | 否（請用視窗／顯示器擷取） |
 | **`single_swapchain`** | 單交換鏈 DirectComposition | 供多子圖層支援異常的顯示卡驅動程式備用 | 否 |
 | **`layered`** | Win32 `UpdateLayeredWindow` | 繞過 DirectComposition 與 DWM Flip 管線，避開特定驅動造成的疊層泛白或閃爍 | 否 |
-| **`vicehook`** | 離屏 WIC/D2D + `setTexturePixels` 局部矩形快取 | 為每條字幕／卡片快取緊緻的局部矩形紋理（僅文字變更時重傳像素，移動與淡入淡出零上傳）；專為 Wine/Proton/Gamescope、macOS Metal 與獨占全螢幕設計 | 是（在 `ViceHook.ini` 設定 `in_frame=1` 時） |
+| **`vicehook`** | 離屏 WIC/D2D + 局部矩形紋理（`createTextureFromPixels` + `releaseTexture`） | 僅在文字或樣式變更時重建槽位（靜止、移動與淡入淡出零上傳）；專為 Wine/Proton/Gamescope、macOS Metal 與獨占全螢幕設計 | 是（在 `ViceHook.ini` 設定 `in_frame=1` 時） |
 | **PengVIn Vulkan**（Linux `.so`） | `cosmic-text` 排版 + `Overlay::canvas_draw` | Linux 原生 `PengVIn` 渲染器，零 Windows 字型依賴；支援中日韓、泰文、西里爾與拉丁文字描邊繪製 | 是（直接合成於遊戲 Vulkan 畫面中） |
 
 ---

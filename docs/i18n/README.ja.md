@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` 時のシステム UI 言語判定を修正（#20）、歌詞の自動配置（左/中央/右）と 1–2 行時の動的コンパクト高さを追加（#18）、**End** プレビューでラジオ・歌詞・警察無線の枠とあわせて警察戦術ボードもドラッグ移動可能に（#18、#19）、クロスプラットフォームのアンインストールに対応（`leonidasub-pack uninstall`、`install.sh --uninstall`、`uninstall-leonidasub.bat`）。[レイアウト設定](../settings.md#layout)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — `vicehook` のテクスチャ更新とバックエンド切替時のパネルリセットを修正し、Windows ネイティブの DualSense/DS4 コントローラー対応（DS4Windows 不要）および `native/` ランナーラッパー構成に対応（#21）。[レイアウト設定](../settings.md#layout)
 
 GTA VI の標準字幕はメインストーリーの会話とカットシーンにしか対応していません。カーラジオの DJ トークやニュース、数百曲におよぶ歌詞、すれ違う通行人の会話、追跡中の警察無線はすべて字幕なしで再生されます。
 
@@ -181,7 +181,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | **`dcomp`** | マルチレイヤー DirectComposition | Windows 11 での標準選択。頭上字幕とスクロール歌詞を専用の 144 Hz レイヤーで描画し、自動または固定 nit の HDR ペーパーホワイトに対応 | 非対応（ウィンドウ／画面キャプチャを使用） |
 | **`single_swapchain`** | シングルスワップチェーン DirectComposition | マルチサーフェス副レイヤーに不具合が出る GPU ドライバー向けフォールバック | 非対応 |
 | **`layered`** | Win32 `UpdateLayeredWindow` | DirectComposition と DWM Flip パイプラインをバイパスし、特定ドライバーでの白飛びやちらつきを回避 | 非対応 |
-| **`vicehook`** | オフスクリーン WIC/D2D + `setTexturePixels` 部分矩形キャッシュ | 各字幕／カードの狭い矩形テクスチャをキャッシュ（テキスト変更時のみピクセル再アップロード、移動やフェード時はゼロアップロード）。Wine/Proton/Gamescope、macOS Metal、排他フルスクリーン向け | 対応（`ViceHook.ini` で `in_frame=1` 設定時） |
+| **`vicehook`** | オフスクリーン WIC/D2D + 部分矩形テクスチャ（`createTextureFromPixels` + `releaseTexture`） | テキスト／スタイル変更時のみスロットを再生成（静止・移動・フェード時はゼロアップロード）。Wine/Proton/Gamescope、macOS Metal、排他フルスクリーン向け | 対応（`ViceHook.ini` で `in_frame=1` 設定時） |
 | **PengVIn Vulkan**（Linux `.so`） | `cosmic-text` シェーピング + `Overlay::canvas_draw` | Windows フォントに依存しない Linux `PengVIn` ネイティブレンダラー。CJK、タイ文字、キリル文字、ラテン文字を鮮明に描画 | 対応（ゲームの Vulkan フレーム内に合成） |
 
 ---

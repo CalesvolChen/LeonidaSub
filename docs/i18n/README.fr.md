@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — correctif de la langue système pour `ui_language = "auto"` (#20), paroles alignées automatiquement (gauche/centre/droite) avec hauteur compacte dynamique sur 1–2 lignes (#18), tableau tactique de la police déplaçable dans l'aperçu **End** avec les cadres radio, paroles et dispatch (#18, #19), et désinstallation multiplateforme (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [Options de disposition](../settings.md#layout)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — correctif du rafraîchissement des textures `vicehook` et de la réinitialisation du panneau lors du changement de backend, prise en charge native des manettes DualSense/DS4 sous Windows (sans DS4Windows) et support des arborescences wrapper de lanceur `native/` (#21). [Options de disposition](../settings.md#layout)
 
 Par défaut, GTA VI ne sous-titre que les dialogues de l'histoire principale et les cinématiques — les animateurs radio et bulletins d'info, des centaines de paroles de chansons, les discussions de rue croisées en marchant et les communications radio de la police pendant les poursuites restent sans sous-titres.
 
@@ -181,7 +181,7 @@ Exécutable cible du jeu : **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`
 | **`dcomp`** | DirectComposition multicouche | Choix recommandé sous Windows 11 ; couches dédiées à 144 Hz pour les piétons et paroles défilantes, avec blanc papier HDR auto ou fixe (nits) | Non (utiliser Capture de fenêtre/écran) |
 | **`single_swapchain`** | DirectComposition à swapchain unique | Repli pour les pilotes GPU présentant des anomalies de sous-couches | Non |
 | **`layered`** | Win32 `UpdateLayeredWindow` | Contourne DirectComposition et le pipeline DWM Flip pour éviter le délavage ou le scintillement liés à certains pilotes | Non |
-| **`vicehook`** | WIC/D2D hors écran + cache sous-rectangulaire `setTexturePixels` | Met en cache une texture serrée par sous-titre/fiche actif (re-upload uniquement quand le texte change, zéro upload en mouvement ou fondu) ; conçu pour Wine/Proton/Gamescope, macOS Metal et le plein écran exclusif | Oui (si `in_frame=1` dans `ViceHook.ini`) |
+| **`vicehook`** | WIC/D2D hors écran + textures sous-rectangulaires (`createTextureFromPixels` + `releaseTexture`) | Recrée un emplacement uniquement quand le texte ou le style change (zéro upload au repos, en mouvement ou en fondu) ; conçu pour Wine/Proton/Gamescope, macOS Metal et le plein écran exclusif | Oui (si `in_frame=1` dans `ViceHook.ini`) |
 | **PengVIn Vulkan** (Linux `.so`) | Mise en forme `cosmic-text` + `Overlay::canvas_draw` | Moteur Linux natif `PengVIn` sans dépendance aux polices Windows ; gère proprement les écritures CJK, thaï, cyrillique et latine | Oui (composité dans l'image Vulkan du jeu) |
 
 ---

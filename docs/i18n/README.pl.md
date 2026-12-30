@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — poprawka wykrywania języka systemowego interfejsu dla `ui_language = "auto"` (#20), automatyczne wyrównywanie tekstów piosenek (lewo/środek/prawo) i dynamiczna kompaktowa wysokość dla 1–2 linii (#18), przeciągana tablica taktyczna policji w podglądzie **End** obok ramek radia, tekstów i dyspozytora (#18, #19) oraz wieloplatformowe odinstalowywanie (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [Ustawienia układu](../settings.md#layout)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — poprawka odświeżania tekstur `vicehook` i resetowania panelu przy zmianie backendu, natywne wsparcie kontrolerów DualSense/DS4 w Windows (bez DS4Windows) oraz obsługa układów wrappera launchera `native/` (#21). [Ustawienia układu](../settings.md#layout)
 
 Domyślnie GTA VI wyświetla napisy wyłącznie do głównego wątku i przerywników filmowych — prowadzący i wiadomości w radiu, setki tekstów piosenek, rozmowy przechodniów na ulicy i komunikaty policyjne podczas pościgów nie mają żadnych napisów.
 
@@ -181,7 +181,7 @@ Docelowy plik wykonywalny gry: **Xbox Series `1.0.2.1`** (`game_scarlett_master.
 | **`dcomp`** | Wielowarstwowy DirectComposition | Codzienny wybór na Windows 11; osobne warstwy 144 Hz dla napisów nad głowami i tekstów piosenek, automatyczna lub stała jasność HDR paper white | Nie (użyj przechwytywania okna lub ekranu) |
 | **`single_swapchain`** | Jednowarstwowy DirectComposition | Fallback dla sterowników GPU sprawiających problemy przy wielu podwarstwach | Nie |
 | **`layered`** | Win32 `UpdateLayeredWindow` | Omija potoki DirectComposition i DWM Flip, zapobiegając wyblaknięciu lub migotaniu nakładki na wybranych sterownikach | Nie |
-| **`vicehook`** | Pozekranowy WIC/D2D + pamięć podręczna wycinków `setTexturePixels` | Buforuje dopasowaną teksturę dla każdego aktywnego napisu/karty (ponowne wgrywanie pikseli tylko przy zmianie tekstu, zero transferów przy ruchu i zanikaniu); stworzony pod Wine/Proton/Gamescope, macOS Metal i wyłączny pełny ekran | Tak (gdy ustawiono `in_frame=1` w `ViceHook.ini`) |
+| **`vicehook`** | Pozekranowy WIC/D2D + tekstury wycinków (`createTextureFromPixels` + `releaseTexture`) | Odtwarza slot tylko przy zmianie tekstu lub stylu (zero transferów w bezruchu, przy ruchu i zanikaniu); stworzony pod Wine/Proton/Gamescope, macOS Metal i wyłączny pełny ekran | Tak (gdy ustawiono `in_frame=1` w `ViceHook.ini`) |
 | **PengVIn Vulkan** (Linux `.so`) | Składanie tekstu `cosmic-text` + `Overlay::canvas_draw` | Natywny renderer Linux `PengVIn` bez zależności od czcionek Windows; poprawnie renderuje CJK, pismo tajskie, cyrylicę i łacinę | Tak (kompozytowany w klatce Vulkan gry) |
 
 ---

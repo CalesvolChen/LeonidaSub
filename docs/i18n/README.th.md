@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — แก้ไขการตรวจจับภาษา UI ของระบบสำหรับ `ui_language = "auto"` (#20) เพิ่มการจัดแนวเนื้อเพลงอัตโนมัติ (ซ้าย/กลาง/ขวา) และความสูงกะทัดรัดแบบไดนามิกสำหรับ 1–2 บรรทัด (#18) ทำให้บอร์ดยุทธวิธีตำรวจลากได้ในพรีวิว **End** ร่วมกับกรอบวิทยุ เนื้อเพลง และสั่งการตำรวจ (#18, #19) และเพิ่มการถอนการติดตั้งข้ามแพลตฟอร์ม (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`) [การตั้งค่าเลย์เอาต์](../settings.md#layout)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — แก้ไขการรีเฟรชเท็กซ์เจอร์ `vicehook` และการรีเซ็ตพาเนลเมื่อสลับแบ็กเอนด์ เพิ่มการรองรับคอนโทรลเลอร์ DualSense/DS4 บน Windows แบบเนทีฟ (ไม่ต้องใช้ DS4Windows) และรองรับโครงสร้าง wrapper ของรันเนอร์ `native/` (#21) [การตั้งค่าเลย์เอาต์](../settings.md#layout)
 
 โดยค่าเริ่มต้น GTA VI จะแสดงซับไตเติลเฉพาะบทสนทนาเนื้อเรื่องหลักและคัตซีนเท่านั้น เสียงดีเจและข่าวทางวิทยุรถ เนื้อเพลงหลายร้อยเพลง บทสนทนาริมถนนที่คุณเดินผ่าน และวิทยุตำรวจระหว่างการไล่ล่าจะไม่มีซับไตเติล
 
@@ -181,7 +181,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | **`dcomp`** | DirectComposition แบบหลายเลเยอร์ | ตัวเลือกหลักสำหรับ Windows 11 แยกเลเยอร์ 144 Hz สำหรับซับไตเติลเหนือศีรษะและเนื้อเพลงเลื่อน พร้อม HDR paper white แบบอัตโนมัติหรือคงที่ | ไม่ได้ (ใช้จับภาพหน้าต่างหรือหน้าจอ) |
 | **`single_swapchain`** | DirectComposition แบบ swapchain เดียว | ตัวเลือกสำรองสำหรับไดรเวอร์ GPU ที่มีปัญหากับหลายเลเยอร์ย่อย | ไม่ได้ |
 | **`layered`** | Win32 `UpdateLayeredWindow` | ข้าม DirectComposition และ DWM Flip เพื่อแก้ปัญหาภาพซีดหรือกะพริบบนบางไดรเวอร์ | ไม่ได้ |
-| **`vicehook`** | Offscreen WIC/D2D + แคช `setTexturePixels` เฉพาะกรอบย่อย | แคชเท็กซ์เจอร์ขนาดพอดีสำหรับแต่ละซับไตเติล/การ์ด (อัปโหลดพิกเซลเฉพาะเมื่อข้อความเปลี่ยน ไม่มีการอัปโหลดระหว่างเคลื่อนที่หรือจาง); ออกแบบมาเพื่อ Wine/Proton/Gamescope, macOS Metal และเต็มจอแบบ exclusive | ได้ (เมื่อตั้ง `in_frame=1` ใน `ViceHook.ini`) |
+| **`vicehook`** | Offscreen WIC/D2D + เท็กซ์เจอร์เฉพาะกรอบย่อย (`createTextureFromPixels` + `releaseTexture`) | สร้างสล็อตใหม่เฉพาะเมื่อข้อความหรือสไตล์เปลี่ยน (ไม่มีการอัปโหลดขณะนิ่ง เคลื่อนที่ หรือจาง); ออกแบบมาเพื่อ Wine/Proton/Gamescope, macOS Metal และเต็มจอแบบ exclusive | ได้ (เมื่อตั้ง `in_frame=1` ใน `ViceHook.ini`) |
 | **PengVIn Vulkan** (Linux `.so`) | จัดรูปอักษรด้วย `cosmic-text` + `Overlay::canvas_draw` | ตัวเรนเดอร์เนทีฟ `PengVIn` บน Linux โดยไม่พึ่งฟอนต์ Windows แสดงผลอักษร CJK ไทย ซีริลลิก และละตินได้คมชัด | ได้ (รวมอยู่ในเฟรม Vulkan ของเกม) |
 
 ---

@@ -49,7 +49,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** 修复 `ui_language = "auto"` 下的系统界面语言识别（#20），新增歌词自动对齐（左/中/右）与 1–2 行动态紧凑高度（#18），支持在 **End** 预览中与电台、歌词、警频框一起拖动警务战术板（#18、#19），并补齐跨平台卸载支持（`leonidasub-pack uninstall`、`install.sh --uninstall`、`uninstall-leonidasub.bat`）。[布局设置](docs/settings.zh-CN.md#布局)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** 全面治理 VRR/帧率与路人插值并新增 DX12 `presentRegister` 逐帧直绘（ViceHook 0.35+），修复 `vicehook` 纹理刷新与面板重置，新增 Windows 原生 DualSense/DS4 手柄支持、自然面板快捷键（`↑/↓/←/→/Enter/Tab/Esc`）与 `native/` 启动器布局（#21）。[布局设置](docs/settings.zh-CN.md#布局)
 
 GTA VI 原版只给主线剧情和过场动画配了字幕——开车时电台主持人的闲聊与新闻插播、几百首歌的歌词、街边路人擦肩而过的对话，还有追捕时警用无线电里的调度播报，游戏里原本都没有字幕。
 
@@ -193,11 +193,11 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | **`auto`（默认）** | 按环境自动选定并逐级回退 | 原生 Windows 选用 `dcomp`（异常按 `single_swapchain → layered → vicehook` 回退）；Wine/Proton、macOS FDS/WinMac 选用 `vicehook` | 随实际生效后端 |
 | **`dcomp`**（原生 Windows 开销最低） | 独立后台线程 + GPU Direct2D + DirectComposition 多图层 | 游戏脚本零阻塞（`Present(0, DO_NOT_WAIT)`）；144/240 Hz 歌词滚动与路人头顶位移走 GPU 子图层动画，不重绘 4K 主缓冲；支持 HDR（`auto` HDR 下走 `BGRA8` MPO） | 否（用窗口或显示器捕获） |
 | **`single_swapchain`** | 独立后台线程 + GPU Direct2D + 单交换链 | 支持最高 240 Hz 与 HDR；路人位移或歌词滚动需重绘整张交换链，开销略高于 `dcomp`，供多子图层存在驱动异常时回退 | 否 |
-| **`vicehook`** | 游戏脚本纤程同步运行 + CPU WIC/D2D 离屏光栅化 + 紧凑子矩形纹理（`createTextureFromPixels` / `releaseTexture`） | 仅在文字或样式变化时重建槽位纹理，静止、位移与淡入淡出零上传；显存占用最小，支持 Wine/Proton/Gamescope、macOS 与独占全屏；仅 SDR、无 GPU 缓动，文字频繁变化会占用游戏线程时间 | 支持（`ViceHook.ini` 开 `in_frame=1` 时直接录进游戏帧） |
+| **`vicehook`** | 游戏脚本纤程同步运行 + CPU WIC/D2D 离屏光栅化 + 紧凑子矩形纹理（`createTextureFromPixels` / `releaseTexture`）；支持 `presentRegister` 的宿主（ViceHook 0.35+ 开 `in_frame=1`）自动用 `D3D11On12` + `Direct2D` 逐帧直绘路人头顶字幕 | 仅在文字或样式变化时重建槽位纹理，静止、位移与淡入淡出零上传；`presentRegister` 无外部窗口并 100% 跟随游戏原生 VRR 帧率（适合 VRR 显示器）；显存占用最小，支持 Wine/Proton/Gamescope、macOS 与独占全屏；仅 SDR | 支持（`ViceHook.ini` 开 `in_frame=1` 时直接录进游戏帧） |
 | **`layered`** | 独立后台线程 + 全屏 `UpdateLayeredWindow` | 硬限 60 FPS，仅 SDR；Windows 下合成开销最高，仅作绕开 DComp/MPO 泛白或闪烁的兜底选项 | 否 |
 | **PengVIn Vulkan**（Linux `.so`） | `cosmic-text` 排版 + `Overlay::canvas_draw` | Linux `PengVIn` 原生专用，不依赖 Windows 字体组件，支持中日韩、泰文、西里尔与拉丁描边文字渲染 | 支持（原生合成在 Vulkan 游戏帧内） |
 
-原生 Windows 下保持默认的 `auto`（`dcomp`）即可获得最低开销、最高流畅度（最高 240 Hz）与 HDR 支持；仅在需要 OBS「游戏源捕获」（`in_frame=1`）、独占全屏或使用 Wine/macOS 时切换至 `vicehook`。
+原生 Windows 下保持默认的 `auto`（`dcomp`，已消除空闲/静止无意义 `Commit()`）即可获得最低开销、最高流畅度（最高 240 Hz）与 HDR 支持。VRR 显示器如需零外部 HWND 或 OBS「游戏源捕获」，可选用 `vicehook`（ViceHook 0.35+ 开 `in_frame=1`）；独占全屏或 Wine/macOS 同样建议 `vicehook`。
 
 ---
 
@@ -243,7 +243,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 | 按键 / 输入 | 作用 |
 | --- | --- |
-| `\`（反斜杠） | 打开或关闭 六页[游戏内设置面板](docs/settings.zh-CN.md)（面板内 `End` 换页、`PgUp` / `PgDn` 选行、`-` / `=` 调整或改键） |
+| `\`（反斜杠） | 打开或关闭六页[游戏内设置面板](docs/settings.zh-CN.md)（面板内 `Tab` / `Shift+Tab` 换页、`↑ / ↓` 选行、`← / →` 调整、`Enter` 确认、`Esc` 关闭或取消、`Backspace / Delete` 解绑；`End`、`PgUp/PgDn`、`- / =` 仍兼容） |
 | **手柄唤出与导航** | **`LB + RB + 方向键下`**（PS `L1 + R1 + ↓`，“双肩键 + 下/字幕区”，可在面板 **快捷键 → 手柄开关面板** 切换预设或关闭）随时打开或关闭设置面板；面板打开期间 `方向键上/下` 选行、`方向键左/右` 调整、`LB` / `RB` 换页、`A`（×）确认、`B`（○）返回或关闭，面板关闭时不拦截任何手柄输入 |
 | **PengVIn 菜单集成** | Linux 原生 `PengVIn` 下，也可直接在游戏暂停菜单 **Settings → PengVIn → Mods → LeonidaSub** 里改配置与绑键 |
 | `End` | 开关布局预览。左键拖动，右键归位。 |

@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.1)** — `ui_language = "auto"` için sistem arayüz dili düzeltmesi (#20), 1–2 satır için dinamik kompakt yükseklikle otomatik hizalanan şarkı sözleri (sol/orta/sağ) (#18), **End** önizlemesinde radyo, şarkı sözü ve sevk çerçeveleriyle birlikte sürüklenebilir polis taktik panosu (#18, #19) ve çapraz platform kaldırma desteği (`leonidasub-pack uninstall`, `install.sh --uninstall`, `uninstall-leonidasub.bat`). [Yerleşim ayarları](../settings.md#layout)
+> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — `vicehook` doku yenileme ve arka uç değiştirme sırasında panel sıfırlama düzeltmesi, Windows üzerinde yerel DualSense/DS4 kontrolcü desteği (DS4Windows olmadan) ve `native/` başlatıcı sarmalayıcı düzeni desteği (#21). [Yerleşim ayarları](../settings.md#layout)
 
 GTA VI varsayılan olarak yalnızca ana hikâye diyaloglarını ve ara sahneleri altyazılar; araç radyosu sunucuları ile haber bültenleri, yüzlerce şarkının sözleri, yanından geçtiğiniz sokak sohbetleri ve kovalamaca sırasındaki polis telsizi konuşmaları altyazısız kalır.
 
@@ -181,7 +181,7 @@ Hedef oyun yürütülebilir dosyası: **Xbox Series `1.0.2.1`** (`game_scarlett_
 | **`dcomp`** | Çok katmanlı DirectComposition | Günlük Windows 11 tercihi; baş üstü altyazılar ve kayan şarkı sözleri için ayrı 144 Hz katmanlar çalıştırır, otomatik veya sabit nit HDR paper white destekler | Hayır (Pencere/Ekran Yakalama kullanın) |
 | **`single_swapchain`** | Tek swapchain DirectComposition | Çok yüzeyli alt katmanlarda sorun yaşayan GPU sürücüleri için yedek seçenek | Hayır |
 | **`layered`** | Win32 `UpdateLayeredWindow` | Sürücü kaynaklı solukluk veya titreşimi önlemek için DirectComposition ve DWM Flip hatlarını atlar | Hayır |
-| **`vicehook`** | Ekran dışı WIC/D2D + `setTexturePixels` alt dikdörtgen önbelleği | Her aktif altyazı/kart için sıkı bir alt dikdörtgen doku önbelleğe alır (yalnızca metin değiştiğinde piksel yükler, hareket veya solma sırasında sıfır yükleme); Wine/Proton/Gamescope, macOS Metal ve özel tam ekran için tasarlanmıştır | Evet (`ViceHook.ini` içinde `in_frame=1` varsa) |
+| **`vicehook`** | Ekran dışı WIC/D2D + alt dikdörtgen dokuları (`createTextureFromPixels` + `releaseTexture`) | Yalnızca metin veya stil değiştiğinde bir yuvayı yeniden oluşturur (boşta, hareket veya solma sırasında sıfır yükleme); Wine/Proton/Gamescope, macOS Metal ve özel tam ekran için tasarlanmıştır | Evet (`ViceHook.ini` içinde `in_frame=1` varsa) |
 | **PengVIn Vulkan** (Linux `.so`) | `cosmic-text` şekillendirme + `Overlay::canvas_draw` | Windows yazı tipi bağımlılığı olmayan yerel Linux `PengVIn` işleyicisi; CJK, Tayca, Kiril ve Latin alfabelerini temiz biçimde çizer | Evet (oyunun Vulkan karesi içinde birleştirilir) |
 
 ---
