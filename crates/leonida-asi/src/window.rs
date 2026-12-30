@@ -38,6 +38,7 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
 
+    let mut is_larp = false;
     let mut is_sga = false;
     let mut cls = [0u16; 128];
     let cls_len = GetClassNameW(hwnd, &mut cls) as usize;
@@ -50,6 +51,7 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         {
             return BOOL(1);
         }
+        is_larp = cls_name == "larp";
         is_sga = cls_name == "sgaWindowClass";
     }
 
@@ -60,7 +62,9 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     }
 
     let unowned = GetWindow(hwnd, GW_OWNER).map_or(true, |owner| owner.0.is_null());
+    // Vodka presents through larp while its sgaWindowClass remains behind it.
     let priority = match (is_sga, unowned) {
+        _ if is_larp => 4,
         (true, true) => 3,
         (true, false) => 2,
         (false, true) => 1,

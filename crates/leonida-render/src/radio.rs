@@ -116,9 +116,21 @@ impl Broadcasts<'_> {
         );
         let clip_bottom =
             (bounds.bottom + (band.clip_bottom - band.baseline_bottom)).min(self.height);
+        let program = state.program_name.trim();
+        let fallback = if !program.is_empty()
+            && !program.contains('_')
+            && program.chars().count() <= 32
+            && program.contains(' ')
+            && sanitize_speaker_label(Some(program), &state.station_name).is_some()
+        {
+            Some(format!("《{program}》"))
+        } else {
+            None
+        };
         self.draw(Line {
             lines: select_caption_lines(&state.source, &state.translated, self.cfg.radio.display),
-            speaker: sanitize_speaker_label(state.speaker.as_deref(), &state.station_name),
+            speaker: sanitize_speaker_label(state.speaker.as_deref(), &state.station_name)
+                .or(fallback.as_deref()),
             opacity: state.alpha * opacity,
             bounds,
             clip_bottom,

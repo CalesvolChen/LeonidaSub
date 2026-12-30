@@ -19,6 +19,36 @@ pub struct PoliceTrack {
 }
 
 impl PoliceTrack {
+    /// Label the source, never a unit mentioned in the dispatch message.
+    pub fn label_chinese_cues(&mut self) {
+        let meta = self
+            .ui_annotation
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let category = meta.as_ref().and_then(|v| v["category"].as_str());
+        let role = match category {
+            Some("dispatch_central") => Some("指挥中心"),
+            Some("dispatch_heli") => Some("警用直升机"),
+            Some("police_radio") if self.is_officer() => Some("警员"),
+            _ => None,
+        };
+        for cue in &mut self.cues {
+            if cue.translated.trim().is_empty() {
+                continue;
+            }
+            let label = match cue.speaker.as_deref().map(str::trim) {
+                Some("机场塔台") => Some("机场塔台"),
+                Some("空中警告扩音") => Some("空中警告扩音"),
+                _ => role,
+            };
+            if let Some(name) = label {
+                if !cue.translated.starts_with(name) {
+                    cue.translated = format!("【{name}】{}", cue.translated);
+                }
+            }
+        }
+    }
+
     fn is_officer(&self) -> bool {
         let Some(meta) = self
             .ui_annotation
@@ -1093,5 +1123,41 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+#[cfg(test)]
+#[test]
+fn labels_use_confirmed_source_not_mentioned_unit() {
+    for (category, speaker, expected) in [
+        (
+            "dispatch_central",
+            "Central/heli dispatch",
+            "【指挥中心】收到",
+        ),
+        (
+            "dispatch_heli",
+            "Central/heli dispatch",
+            "【警用直升机】收到",
+        ),
+        ("police_radio", "", "【警员】收到"),
+        ("dispatch_central", "机场塔台", "【机场塔台】收到"),
+        ("unknown", "", "收到"),
+    ] {
+        let mut track = PoliceTrack {
+            n: 1,
+            id: String::new(),
+            title: String::new(),
+            duration_sec: 1.0,
+            cues: vec![SubtitleCue {
+                start_sec: 0.0,
+                end_sec: 1.0,
+                source: String::new(),
+                translated: "收到".into(),
+                speaker: Some(speaker.into()),
+            }],
+            ui_annotation: Some(serde_json::json!({"category":category}).to_string()),
+        };
+        track.label_chinese_cues();
+        assert_eq!(track.cues[0].translated, expected);
     }
 }

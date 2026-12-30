@@ -809,6 +809,9 @@ impl LiveProbeEngine {
                     "[M3_HIT] W={wanted} via={:?} wave={wave:08X} id={} t={:.2}/{:.2} caption={} metadata={} sound_ms={}",
                     clip.source, track.id, elapsed, duration, !track.cues.is_empty(), track.ui_annotation.is_some(), clip.duration_ms.unwrap_or_default()
                 ));
+                if cfg.general.language == "zh-Hans" {
+                    track.label_chinese_cues();
+                }
                 playing.lookup = Lookup::Loaded {
                     annotation: track.ui_annotation,
                     cues: track.cues,

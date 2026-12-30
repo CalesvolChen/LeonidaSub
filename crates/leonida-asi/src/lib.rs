@@ -200,6 +200,7 @@ struct Session {
     input_owner: Option<(i32, u32)>,
     last_pad_buttons: u16,
     last_frame_at: Instant,
+    caption_check: (Instant, u16),
     diag_notice: Option<(Message, bool)>,
 }
 
@@ -281,6 +282,7 @@ impl Session {
             input_owner: None,
             last_pad_buttons: 0,
             last_frame_at: Instant::now(),
+            caption_check: (Instant::now(), 0),
             diag_notice: None,
         }
     }
@@ -877,6 +879,19 @@ impl Session {
             );
         }
 
+        // Keep the first 90 caption samples, without logging any spoken or sung text.
+        if self.caption_check.1 < 90 && self.caption_check.0.elapsed().as_secs() >= 3 {
+            self.caption_check.0 = Instant::now();
+            let snap = &self.current_snap;
+            if snap.radio_caption.visible || snap.lyrics.visible || smoke_on {
+                self.caption_check.1 += 1;
+                engine.logger.line(&format!(
+                    "[caption] in_view={in_view} preview={smoke_on} radio={} chars={} music={} position={:.1}",
+                    snap.radio_caption.visible, snap.radio_caption.translated.chars().count(),
+                    snap.lyrics.visible, snap.lyrics.position_sec
+                ));
+            }
+        }
         if smoke_on && self.current_snap.probe_status.is_none() {
             let locale = Locale::resolve_system(&self.cfg.general.ui_language);
             let message = if self.current_snap.layout_cursor.is_some() {
