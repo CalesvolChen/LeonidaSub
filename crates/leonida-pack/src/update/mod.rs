@@ -357,7 +357,7 @@ fn installed_version(dir: &Path) -> Result<String> {
 }
 
 fn find_db_dir_with_languages(mods_dir: &Path) -> Option<PathBuf> {
-    [mods_dir.join("LeonidaSub").join("db"), mods_dir.join("db")]
+    crate::agent_cli::db_dir_candidates(mods_dir)
         .into_iter()
         .find(|db| db.join("languages").is_dir())
 }
@@ -966,6 +966,35 @@ mod tests {
             io::ErrorKind::NotFound,
             "missing"
         )));
+    }
+
+    #[test]
+    fn find_db_dir_with_languages_covers_native_parent_and_config_db_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let plugins = root.join("native/plugins");
+        let native_db = root.join("native/LeonidaSub/db");
+        fs::create_dir_all(&plugins).unwrap();
+
+        assert_eq!(find_db_dir_with_languages(&plugins), None);
+
+        fs::create_dir_all(native_db.join("languages")).unwrap();
+        assert_eq!(find_db_dir_with_languages(&plugins), Some(native_db));
+
+        // A library directly inside plugins/ keeps precedence when both exist.
+        let local_db = plugins.join("LeonidaSub/db");
+        fs::create_dir_all(local_db.join("languages")).unwrap();
+        assert_eq!(find_db_dir_with_languages(&plugins), Some(local_db));
+
+        // Explicit general.db_dir wins over both.
+        let custom_db = root.join("custom-library");
+        fs::create_dir_all(custom_db.join("languages")).unwrap();
+        fs::write(
+            plugins.join("LeonidaSub.toml"),
+            format!("[general]\ndb_dir = {:?}\n", custom_db.to_string_lossy()),
+        )
+        .unwrap();
+        assert_eq!(find_db_dir_with_languages(&plugins), Some(custom_db));
     }
 
     #[test]
