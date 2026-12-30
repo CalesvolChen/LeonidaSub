@@ -95,6 +95,34 @@ fn resolve_single_target(explicit: Option<&Path>) -> Result<Installation> {
     Ok(found.remove(0))
 }
 
+/// Subtitle library candidates for `mods_dir` in plugin search order: `general.db_dir`
+/// from `LeonidaSub.toml` when configured, then `LeonidaConfig::db_search_paths` (which
+/// covers `<parent>/LeonidaSub/db` for `<game>/native/plugins` setups whose library lives
+/// beside `plugins/` in `<game>/native/LeonidaSub/db`).
+pub fn db_dir_candidates(mods_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(cfg) = LeonidaConfig::load_or_default(&mods_dir.join("LeonidaSub.toml")) {
+        if let Some(dir) = cfg.general.db_dir {
+            dirs.push(mods_dir.join(dir));
+        }
+    }
+    for dir in LeonidaConfig::db_search_paths(mods_dir) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn existing_db_dir(mods_dir: &Path) -> PathBuf {
+    let candidates = db_dir_candidates(mods_dir);
+    candidates
+        .iter()
+        .find(|dir| dir.is_dir() && !discover_languages(dir).is_empty())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
 pub fn run_doctor(target: &Installation) -> DoctorReport {
     let mut checks = Vec::new();
     let mut healthy = true;
@@ -508,7 +536,7 @@ fn cmd_install_with_io(
     };
     write_install_receipt(&target.mods, &recorded)?;
 
-    let db_dir = target.mods.join("LeonidaSub").join("db");
+    let db_dir = existing_db_dir(&target.mods);
     fetch::cmd_fetch_with_sink(
         &db_dir,
         include_police,
@@ -540,9 +568,14 @@ fn cmd_install_with_io(
     }
 
     let mut radio_indexed = false;
-    if let Some(game) = &target.game {
-        let rpf = game.join("audio.rpf");
-        if rpf.is_file() && !db_dir.join("radio/recordings.v1.json").is_file() {
+    let archive = target
+        .game
+        .as_ref()
+        .map(|game| game.join("audio.rpf"))
+        .filter(|rpf| rpf.is_file())
+        .or_else(|| index_radio::find_audio_rpf_for_mods(&target.mods));
+    if let Some(rpf) = archive {
+        if !db_dir.join("radio/recordings.v1.json").is_file() {
             radio_indexed = index_radio::run_with_progress(&rpf, &db_dir, json_out).is_ok();
         }
     }
@@ -1110,6 +1143,63 @@ mod tests {
     use super::*;
     use crate::discovery::{Installation, RuntimeKind};
     use tempfile::tempdir;
+
+    fn write_source_sqlite(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE subtitle_cue (
+                 audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT,
+                 speaker TEXT, cue_id TEXT UNIQUE, source_rev INTEGER
+             );
+             INSERT INTO meta (key, value) VALUES
+                 ('schema_version', '1'),
+                 ('subtitle_db_format', '1'),
+                 ('language', 'zh-Hans'),
+                 ('resource_id', 'music'),
+                 ('subtitle_revision', '1.4.1');
+             INSERT INTO subtitle_cue (audio_id, a, b, src, zh, speaker, cue_id, source_rev)
+             VALUES ('a1', 0.0, 1.0, 'One', '一', '', 'c1', 1);",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn db_dir_candidates_and_selection_cover_native_wrapper_library() {
+        let temp = tempdir().unwrap();
+        let game = temp.path().join("GTAVI");
+        let native = game.join("native");
+        let plugins = native.join("plugins");
+        let native_db = native.join("LeonidaSub/db");
+        fs::create_dir_all(&plugins).unwrap();
+
+        let candidates = db_dir_candidates(&plugins);
+        assert_eq!(candidates[0], plugins.join("LeonidaSub/db"));
+        assert_eq!(candidates[1], plugins.join("db"));
+        assert_eq!(candidates[2], native_db);
+
+        // With no populated library anywhere, fall back to the default mods/LeonidaSub/db path.
+        assert_eq!(existing_db_dir(&plugins), plugins.join("LeonidaSub/db"));
+
+        // A populated library beside native/plugins (native/LeonidaSub/db) wins over an
+        // empty default directory, matching runtime and doctor.
+        fs::create_dir_all(plugins.join("LeonidaSub/db")).unwrap();
+        write_source_sqlite(&native_db.join("languages/zh-Hans/music.sqlite"));
+        assert_eq!(existing_db_dir(&plugins), native_db);
+        assert!(!discover_languages(&native_db).is_empty());
+
+        // Explicit general.db_dir takes precedence when it holds a populated library.
+        let custom = plugins.join("custom-db");
+        fs::write(
+            plugins.join("LeonidaSub.toml"),
+            "[general]\ndb_dir = 'custom-db'\n",
+        )
+        .unwrap();
+        write_source_sqlite(&custom.join("languages/zh-Hans/music.sqlite"));
+        assert_eq!(db_dir_candidates(&plugins)[0], custom);
+        assert_eq!(existing_db_dir(&plugins), custom);
+    }
 
     #[test]
     fn diag_sanitizes_mods_and_game_paths() {

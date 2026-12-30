@@ -17,7 +17,7 @@ pub fn run(archive: &Path, db: &Path) -> Result<()> {
 }
 
 pub fn find_audio_rpf_for_mods(mods_dir: &Path) -> Option<PathBuf> {
-    for root in mods_dir.ancestors().take(3) {
+    for root in mods_dir.ancestors().take(4) {
         let candidate = root.join("audio.rpf");
         if candidate.is_file() {
             return Some(candidate);
@@ -34,20 +34,23 @@ pub fn find_audio_rpf_for_mods(mods_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn index_radio_best_effort(mods_dir: &Path, progress_to_stderr: bool) -> bool {
-    let db_dir = [mods_dir.join("db"), mods_dir.join("LeonidaSub").join("db")]
-        .into_iter()
-        .find(|db| {
-            let radio_dir = db.join("radio");
-            radio_dir.join("tracks.sqlite").is_file()
-                && !radio_dir.join("recordings.v1.json").is_file()
-        });
-    let Some(db_dir) = db_dir else {
+    let Some(db_dir) = unindexed_radio_db(mods_dir) else {
         return false;
     };
     let Some(archive) = find_audio_rpf_for_mods(mods_dir) else {
         return false;
     };
     run_with_progress(&archive, &db_dir, progress_to_stderr).is_ok()
+}
+
+fn unindexed_radio_db(mods_dir: &Path) -> Option<PathBuf> {
+    crate::agent_cli::db_dir_candidates(mods_dir)
+        .into_iter()
+        .find(|db| {
+            let radio_dir = db.join("radio");
+            radio_dir.join("tracks.sqlite").is_file()
+                && !radio_dir.join("recordings.v1.json").is_file()
+        })
 }
 
 pub fn run_with_progress(archive: &Path, db: &Path, progress_to_stderr: bool) -> Result<()> {
@@ -183,6 +186,32 @@ fn build(conn: &Connection, sources: &[Source]) -> Result<RecordingMap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unindexed_radio_db_and_archive_follow_native_wrapper_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mods = root.join("native/plugins");
+        let radio = root.join("native/LeonidaSub/db/radio");
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&radio).unwrap();
+
+        assert_eq!(unindexed_radio_db(&mods), None);
+        fs::write(radio.join("tracks.sqlite"), b"placeholder").unwrap();
+        assert_eq!(
+            unindexed_radio_db(&mods),
+            Some(root.join("native/LeonidaSub/db"))
+        );
+
+        assert_eq!(find_audio_rpf_for_mods(&mods), None);
+        let rpf = root.join("audio.rpf");
+        fs::write(&rpf, b"rpf-stub").unwrap();
+        assert_eq!(find_audio_rpf_for_mods(&mods), Some(rpf));
+
+        // Already indexed library is skipped.
+        fs::write(radio.join("recordings.v1.json"), b"{}").unwrap();
+        assert_eq!(unindexed_radio_db(&mods), None);
+    }
 
     #[test]
     fn radio_index_requires_a_unique_source_and_ignores_live_voice_inserts() {
