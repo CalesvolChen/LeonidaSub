@@ -186,14 +186,16 @@ Target game executable: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`, P
 
 ### Render Backends (Hot-Swappable in `\` → Advanced → Renderer)
 
-| Backend | How It Works | When to Use It | OBS Game Capture |
+| Backend | Threading & Rasterization | Overhead & Capabilities | OBS Game Capture |
 | --- | --- | --- | --- |
-| **`auto` (default)** | Picks by environment with automatic fallback | Uses `dcomp` on native Windows (falling back `single_swapchain → layered → vicehook` if needed) and automatically picks `vicehook` on Wine/Proton, macOS FDS, and WinMac | Follows active backend |
-| **`dcomp`** | Multi-layer DirectComposition | Everyday Windows 11 choice; runs dedicated 144 Hz layers for overhead captions and scrolling lyrics, with auto or fixed-nit HDR paper white | No (use Window/Display Capture) |
-| **`single_swapchain`** | Single-swapchain DirectComposition | Fallback for GPU drivers with multi-surface sublayer quirks | No |
-| **`layered`** | Win32 `UpdateLayeredWindow` | Bypasses DirectComposition and DWM Flip pipelines to avoid driver-specific overlay washout or flicker | No |
-| **`vicehook`** | Offscreen WIC/D2D + `setTexturePixels` sub-rect cache | Caches a tight sub-rectangle texture per active caption/card (only re-uploading pixels when text changes, zero uploads during movement or fades); built for Wine/Proton/Gamescope, macOS Metal, and exclusive fullscreen | Yes (when `in_frame=1` is set in `ViceHook.ini`) |
+| **`auto` (default)** | Picks by environment with automatic fallback | Native Windows picks `dcomp` (fallback `single_swapchain → layered → vicehook`); Wine/Proton and macOS FDS/WinMac pick `vicehook` | Follows active backend |
+| **`dcomp`** (lowest overhead on native Windows) | Dedicated background thread + GPU Direct2D + DirectComposition multi-layer visuals | Zero game-script blocking (`Present(0, DO_NOT_WAIT)`); GPU sub-layer animation for 144/240 Hz lyrics and overhead movement without redrawing the main 4K buffer; HDR support (`BGRA8` MPO in `auto` HDR) | No (use Window/Display Capture) |
+| **`single_swapchain`** | Dedicated background thread + GPU Direct2D + single swapchain | Up to 240 Hz and HDR; slightly higher cost than `dcomp` because moving overhead captions or scrolling lyrics redraws the full swapchain; fallback for drivers with multi-layer quirks | No |
+| **`vicehook`** | Synchronous on game script fiber + CPU WIC/D2D offscreen rasterization + tight sub-rectangle textures (`createTextureFromPixels` + `releaseTexture`) | Recreates a slot only when text/style changes (zero uploads while idle, moving, or fading); smallest VRAM footprint, supports Wine/Proton/Gamescope, macOS, and exclusive fullscreen; SDR only, no GPU easing, and frequent text changes cost game-thread time | Yes (when `in_frame=1` is set in `ViceHook.ini`) |
+| **`layered`** | Dedicated background thread + full-screen `UpdateLayeredWindow` | Hard-capped at 60 FPS, SDR only; highest composition cost on Windows, last-resort fallback to bypass DComp/MPO washout or flicker | No |
 | **PengVIn Vulkan** (Linux `.so`) | `cosmic-text` shaping + `Overlay::canvas_draw` | Native Linux `PengVIn` renderer with zero Windows font dependencies; renders CJK, Thai, Cyrillic, and Latin scripts cleanly | Yes (composited inside the game's Vulkan frame) |
+
+On native Windows, leave it on `auto` (`dcomp`) for the lowest overhead, highest smoothness (up to 240 Hz), and HDR; only switch to `vicehook` for OBS Game Capture (`in_frame=1`), exclusive fullscreen, or Wine/macOS.
 
 ---
 

@@ -662,7 +662,7 @@ impl Session {
         }
         if self.input_hwnd.is_none() {
             if let Some(hwnd) = find_game_window() {
-                input::attach(hwnd, &self.cfg.hotkeys);
+                input::attach(hwnd, &self.cfg.hotkeys, self.settings.open);
                 self.input_hwnd = Some(hwnd);
             }
         }
@@ -674,6 +674,9 @@ impl Session {
             || auto_wants_vicehook)
             && vh.supports_pixel_textures();
         if want_vicehook && self.overlay.is_some() {
+            if let Some(watch) = &self.pause_watch {
+                watch.disarm();
+            }
             OVERLAY_HWND_RAW.store(0, Ordering::Release);
             self.overlay.take();
         } else if !want_vicehook && self.vicehook_renderer.is_some() {
@@ -782,6 +785,9 @@ impl Session {
             .as_ref()
             .is_some_and(|overlay| !overlay.is_alive())
         {
+            if let Some(watch) = &self.pause_watch {
+                watch.disarm();
+            }
             OVERLAY_HWND_RAW.store(0, Ordering::Release);
             self.overlay.take();
             self.input_hwnd = None;

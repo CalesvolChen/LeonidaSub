@@ -129,6 +129,15 @@ impl PauseWatch {
         }
     }
 
+    pub(super) fn disarm(&self) {
+        *LAST_PULSE.lock() = None;
+        if self.timer.0 != 0 {
+            unsafe {
+                SetThreadpoolTimer(self.timer, None, 0, 0);
+            }
+        }
+    }
+
     pub(super) fn pulse(&self) {
         if self.timer.0 == 0 {
             return;

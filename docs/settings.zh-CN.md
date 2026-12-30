@@ -32,7 +32,7 @@
 
 ## 高级
 
-在[高级页](assets/settings-zh-Hans-advanced.png)（11 项）可即时切换渲染后端，可选自动（`auto`）、DirectComposition（`dcomp`）、单交换链（`single_swapchain`）、分层窗口（`layered`）和 ViceHook 内存纹理（`vicehook`）。也可设置**切出游戏时隐藏**、**检查路人可见性**、**路人最远距离**、**路人淡出起点**、**同屏说话人数**、**快捷键需按 Alt**、**诊断日志**、**导出诊断信息**（一键保存脱敏的 `LeonidaSub.diag.txt`）、**自动更新**（`自动` / `仅提示` / `关闭`）以及**检查更新**（立即在后台检查并在线完成更新）。缩短最远距离时，淡出起点也会限制在这个范围内。
+在[高级页](assets/settings-zh-Hans-advanced.png)（11 项）可即时切换渲染后端，可选自动（`auto`）、DirectComposition（`dcomp`）、单交换链（`single_swapchain`）、分层窗口（`layered`）和 ViceHook 内存纹理（`vicehook`）。原生 Windows 下 `auto` / `dcomp` 开销最低（独立 GPU 图层，最高 240 Hz 与 HDR），`vicehook` 用于 OBS 游戏源捕获（`in_frame=1`）、Wine/Proton 或 macOS，`layered`（限 60 FPS）仅作驱动回退。也可设置**切出游戏时隐藏**、**检查路人可见性**、**路人最远距离**、**路人淡出起点**、**同屏说话人数**、**快捷键需按 Alt**、**诊断日志**、**导出诊断信息**（一键保存脱敏的 `LeonidaSub.diag.txt`）、**自动更新**（`自动` / `仅提示` / `关闭`）以及**检查更新**（立即在后台检查并在线完成更新）。缩短最远距离时，淡出起点也会限制在这个范围内。
 
 开启**诊断日志**后，`LeonidaSub.probe.log` 会记录更多警务通报、附近语音、车载电台和性能数据。排查警频时，按 **Pause**，查看 [`[M3_RX]`](police.md#怎样读-m3_rx) 中的 `reason`。
 

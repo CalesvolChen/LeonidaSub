@@ -34,11 +34,11 @@ pub fn detach() {
     *KEYBOARD.lock() = None;
 }
 
-pub fn attach(target: usize, hotkeys: &HotkeysConfig) {
+pub fn attach(target: usize, hotkeys: &HotkeysConfig, panel_open: bool) {
     *KEYBOARD.lock() = Some(Keyboard {
         target,
         hotkeys: hotkeys.clone(),
-        panel_open: false,
+        panel_open,
         pending: Vec::new(),
     });
 }

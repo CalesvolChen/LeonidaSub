@@ -731,16 +731,10 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             }
         }
         let pixels = self.rasterize_slot(w, h, draw)?;
+        // Always release and recreate on actual content changes rather than calling
+        // `setTexturePixels` in place: some host ViceHook builds return true without
+        // re-uploading the GPU texture, freezing same-size updates like settings edits.
         if let Some(slot) = self.slots.get_mut(&key) {
-            if slot.width == w
-                && slot.height == h
-                && self
-                    .ops
-                    .set_texture_pixels(slot.texture_id, &pixels, w as i32, h as i32)
-            {
-                slot.content_hash = content_hash;
-                return Ok(Some((slot.texture_id, w, h)));
-            }
             self.ops.release_texture(slot.texture_id);
         }
         let Some(tex_id) = self
@@ -1333,6 +1327,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         if let Some(ref view) = snap.settings {
             let key = SlotKey::SettingsPanel;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            ui_locale.hash(&mut hasher);
             view.page.hash(&mut hasher);
             view.tabs.hash(&mut hasher);
             view.selected.hash(&mut hasher);
@@ -1928,13 +1923,50 @@ mod tests {
             cfg.police.caption_offset_y = -t;
             renderer.render_frame(&snap, &cfg, 0.016)?;
         }
-        assert_eq!(renderer.ops().creates, 4);
+        assert_eq!(renderer.ops().updates, 0);
         assert!(
-            renderer.ops().updates <= 6,
-            "expected only alignment/feather updates, got {}",
-            renderer.ops().updates
+            renderer.ops().creates <= 10,
+            "expected only initial + alignment/feather recreates, got {}",
+            renderer.ops().creates
         );
         assert_eq!(renderer.ops().draws, 61 * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn settings_panel_in_place_edits_recreate_texture_without_set_texture_pixels() -> Result<()> {
+        use leonida_core::controls::Chord;
+        use leonida_core::panel::Settings;
+        use std::collections::BTreeMap;
+
+        let mut cfg = LeonidaConfig::default();
+        cfg.general.ui_language = "zh-Hans".into();
+        let mut settings = Settings::default();
+        let channels = BTreeMap::new();
+        settings.input(Chord { vk: 0xdc, mods: 0 }, &mut cfg, &[]);
+
+        let mut renderer = VicehookRenderer::new(MockOps::default(), 1920, 1080, &cfg)?;
+        let mut snap = HudSnapshot {
+            visible: true,
+            settings: Some(settings.view(&cfg, "zh-Hans", &channels)),
+            ..Default::default()
+        };
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        assert_eq!(renderer.ops().creates, 1);
+        assert_eq!(renderer.ops().updates, 0);
+
+        // Same-size row navigation (PgDn) must recreate the texture rather than calling setTexturePixels.
+        settings.input(Chord { vk: 0x22, mods: 0 }, &mut cfg, &[]);
+        snap.settings = Some(settings.view(&cfg, "zh-Hans", &channels));
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        assert_eq!(renderer.ops().creates, 2);
+        assert_eq!(renderer.ops().releases, 1);
+        assert_eq!(renderer.ops().updates, 0);
+
+        // Idle frame with unchanged selection reuses cached texture with zero uploads.
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        assert_eq!(renderer.ops().creates, 2);
+        assert_eq!(renderer.ops().updates, 0);
         Ok(())
     }
 

@@ -368,9 +368,7 @@ impl ViceHook {
 
     #[inline]
     pub fn supports_pixel_textures(&self) -> bool {
-        self.api.create_texture_from_pixels.is_some()
-            && self.api.set_texture_pixels.is_some()
-            && self.api.release_texture.is_some()
+        self.api.create_texture_from_pixels.is_some() && self.api.release_texture.is_some()
     }
 
     pub fn create_texture_from_pixels(&self, bgra: &[u32], width: i32, height: i32) -> Option<i32> {

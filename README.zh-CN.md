@@ -188,14 +188,16 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 ### 渲染后端（游戏内 `\` → 高级 → 渲染后端可实时热切换）
 
-| 后端 | 实现方式 | 适用场景 | OBS「游戏源捕获」 |
+| 后端 | 线程与光栅化 / 合成方式 | 性能开销与能力差异 | OBS「游戏源捕获」 |
 | --- | --- | --- | --- |
-| **`auto`（默认）** | 按环境自动选定并逐级回退 | 原生 Windows 默认走 `dcomp`（异常时按 `single_swapchain → layered → vicehook` 回退）；检测到 Wine/Proton、macOS FDS 或 WinMac 自动选用 `vicehook` | 随实际生效后端 |
-| **`dcomp`** | DirectComposition 多图层合成 | Windows 11 常规首选；路人头顶与滚动歌词走独立 144 Hz 图层，支持 HDR 纸白亮度自动跟随或手动固定尼特值 | 否（用窗口或显示器捕获） |
-| **`single_swapchain`** | DirectComposition 单交换链 | 供部分对多子图层支持不佳的显卡驱动备用 | 否 |
-| **`layered`** | Win32 `UpdateLayeredWindow` | 绕开 DirectComposition 与 DWM Flip 管线，用于解决个别驱动下的透明层泛白或闪烁 | 否 |
-| **`vicehook`** | WIC 离屏排版 + `setTexturePixels` 局部缓存 | 每条字幕/卡片独立缓存局部矩形纹理（仅文字变化时重传像素，位置跟随与淡入淡出零拷贝），由 ViceHook / VISE 直接绘制；适合 Wine/Proton/Gamescope、macOS Metal 与独占全屏 | 支持（`ViceHook.ini` 开 `in_frame=1` 时直接录进游戏帧） |
+| **`auto`（默认）** | 按环境自动选定并逐级回退 | 原生 Windows 选用 `dcomp`（异常按 `single_swapchain → layered → vicehook` 回退）；Wine/Proton、macOS FDS/WinMac 选用 `vicehook` | 随实际生效后端 |
+| **`dcomp`**（原生 Windows 开销最低） | 独立后台线程 + GPU Direct2D + DirectComposition 多图层 | 游戏脚本零阻塞（`Present(0, DO_NOT_WAIT)`）；144/240 Hz 歌词滚动与路人头顶位移走 GPU 子图层动画，不重绘 4K 主缓冲；支持 HDR（`auto` HDR 下走 `BGRA8` MPO） | 否（用窗口或显示器捕获） |
+| **`single_swapchain`** | 独立后台线程 + GPU Direct2D + 单交换链 | 支持最高 240 Hz 与 HDR；路人位移或歌词滚动需重绘整张交换链，开销略高于 `dcomp`，供多子图层存在驱动异常时回退 | 否 |
+| **`vicehook`** | 游戏脚本纤程同步运行 + CPU WIC/D2D 离屏光栅化 + 紧凑子矩形纹理（`createTextureFromPixels` / `releaseTexture`） | 仅在文字或样式变化时重建槽位纹理，静止、位移与淡入淡出零上传；显存占用最小，支持 Wine/Proton/Gamescope、macOS 与独占全屏；仅 SDR、无 GPU 缓动，文字频繁变化会占用游戏线程时间 | 支持（`ViceHook.ini` 开 `in_frame=1` 时直接录进游戏帧） |
+| **`layered`** | 独立后台线程 + 全屏 `UpdateLayeredWindow` | 硬限 60 FPS，仅 SDR；Windows 下合成开销最高，仅作绕开 DComp/MPO 泛白或闪烁的兜底选项 | 否 |
 | **PengVIn Vulkan**（Linux `.so`） | `cosmic-text` 排版 + `Overlay::canvas_draw` | Linux `PengVIn` 原生专用，不依赖 Windows 字体组件，支持中日韩、泰文、西里尔与拉丁描边文字渲染 | 支持（原生合成在 Vulkan 游戏帧内） |
+
+原生 Windows 下保持默认的 `auto`（`dcomp`）即可获得最低开销、最高流畅度（最高 240 Hz）与 HDR 支持；仅在需要 OBS「游戏源捕获」（`in_frame=1`）、独占全屏或使用 Wine/macOS 时切换至 `vicehook`。
 
 ---
 
