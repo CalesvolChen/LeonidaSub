@@ -555,7 +555,7 @@ pub fn maintain(
         if repair {
             program.permit(save)?;
             recovered = commit(mods, stage, None, &program)?;
-            if let Some(db) = [mods.join("LeonidaSub/db"), mods.join("db")]
+            if let Some(db) = leonida_pack::agent_cli::db_dir_candidates(mods)
                 .into_iter()
                 .find(|d| d.is_dir())
             {
