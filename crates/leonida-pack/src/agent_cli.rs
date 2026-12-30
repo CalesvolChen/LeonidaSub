@@ -96,22 +96,17 @@ fn resolve_single_target(explicit: Option<&Path>) -> Result<Installation> {
 }
 
 /// Subtitle library candidates for `mods_dir` in plugin search order: `general.db_dir`
-/// from `LeonidaSub.toml` when configured, then `LeonidaConfig::db_search_paths` (which
-/// covers `<parent>/LeonidaSub/db` for `<game>/native/plugins` setups whose library lives
+/// from `LeonidaSub.toml` exclusively when configured, otherwise `LeonidaConfig::db_search_paths`
+/// (which covers `<parent>/LeonidaSub/db` for `<game>/native/plugins` setups whose library lives
 /// beside `plugins/` in `<game>/native/LeonidaSub/db`).
 pub fn db_dir_candidates(mods_dir: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(cfg) = LeonidaConfig::load_or_default(&mods_dir.join("LeonidaSub.toml")) {
+    let base = std::path::absolute(mods_dir).unwrap_or_else(|_| mods_dir.to_path_buf());
+    if let Ok(cfg) = LeonidaConfig::load_or_default(&base.join("LeonidaSub.toml")) {
         if let Some(dir) = cfg.general.db_dir {
-            dirs.push(mods_dir.join(dir));
+            return vec![base.join(dir)];
         }
     }
-    for dir in LeonidaConfig::db_search_paths(mods_dir) {
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
-    }
-    dirs
+    LeonidaConfig::db_search_paths(&base).collect()
 }
 
 fn existing_db_dir(mods_dir: &Path) -> PathBuf {
@@ -967,8 +962,16 @@ fn cmd_uninstall_with_io(
         if target.mods.join("LeonidaSub.toml").exists() {
             preserved.push("LeonidaSub.toml".to_string());
         }
-        if target.mods.join("LeonidaSub").join("db").exists() {
+        let default_db = target.mods.join("LeonidaSub").join("db");
+        if default_db.exists() {
             preserved.push("LeonidaSub/db".to_string());
+        }
+        if let Some(active_db) = db_dir_candidates(&target.mods)
+            .into_iter()
+            .find(|d| d.is_dir() && !discover_languages(d).is_empty())
+            .filter(|d| !same_file_path(d, &default_db))
+        {
+            preserved.push(active_db.display().to_string());
         }
     }
 
@@ -1189,15 +1192,19 @@ mod tests {
         assert_eq!(existing_db_dir(&plugins), native_db);
         assert!(!discover_languages(&native_db).is_empty());
 
-        // Explicit general.db_dir takes precedence when it holds a populated library.
+        // Explicit general.db_dir is exclusive even when empty and never falls through
+        // to native/LeonidaSub/db.
         let custom = plugins.join("custom-db");
         fs::write(
             plugins.join("LeonidaSub.toml"),
             "[general]\ndb_dir = 'custom-db'\n",
         )
         .unwrap();
+        assert_eq!(db_dir_candidates(&plugins), vec![custom.clone()]);
+        assert_eq!(existing_db_dir(&plugins), custom);
+
         write_source_sqlite(&custom.join("languages/zh-Hans/music.sqlite"));
-        assert_eq!(db_dir_candidates(&plugins)[0], custom);
+        assert_eq!(db_dir_candidates(&plugins), vec![custom.clone()]);
         assert_eq!(existing_db_dir(&plugins), custom);
     }
 

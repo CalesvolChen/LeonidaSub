@@ -418,28 +418,38 @@ fn uninstall(mods: &Path, stage: tempfile::TempDir, remove: &[String]) -> Result
     Ok(())
 }
 
-const DISABLED_PLUGIN_VARIANTS: [&str; 4] = [
+const DISABLED_PLUGIN_VARIANTS: [&str; 6] = [
     "LeonidaSub.asi.off",
     "LeonidaSub.asi.disabled",
+    ".disabled/LeonidaSub.asi",
     "plugins/LeonidaSub.asi.off",
     "plugins/LeonidaSub.asi.disabled",
+    "plugins/.disabled/LeonidaSub.asi",
 ];
 
+fn repair_radio_db(mods: &Path) -> Option<PathBuf> {
+    leonida_pack::agent_cli::db_dir_candidates(mods)
+        .into_iter()
+        .find(|d| {
+            d.join("radio").join("tracks.sqlite").is_file()
+                && !d.join("radio").join("recordings.v1.json").is_file()
+        })
+}
+
 fn collect_purge_targets(mods: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
+    use leonida_pack::discovery::regular;
     let mut targets = Vec::new();
     for file in [CONFIG, "LeonidaSub.probe.log", "LeonidaSub.diag.txt"] {
         let path = mods.join(file);
-        if path.symlink_metadata().is_ok() {
-            let is_dir = path.is_dir();
-            targets.push((file.to_owned(), path, is_dir));
+        if regular(&path, false) {
+            targets.push((file.to_owned(), path, false));
         }
     }
     let leonida_dir = mods.join("LeonidaSub");
-    if leonida_dir.is_dir() {
+    if regular(&leonida_dir, true) {
         let db = leonida_dir.join("db");
-        if db.symlink_metadata().is_ok() {
-            let is_dir = db.is_dir();
-            targets.push(("LeonidaSub/db".to_owned(), db, is_dir));
+        if regular(&db, true) {
+            targets.push(("LeonidaSub/db".to_owned(), db, true));
         }
         let mut extras = Vec::new();
         for entry in fs::read_dir(&leonida_dir)? {
@@ -448,8 +458,11 @@ fn collect_purge_targets(mods: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
             let lossy = name.to_string_lossy();
             if lossy.starts_with("backup-") || lossy.starts_with("recovered-") {
                 let path = entry.path();
-                let is_dir = path.is_dir();
-                extras.push((format!("LeonidaSub/{lossy}"), path, is_dir));
+                if regular(&path, true) {
+                    extras.push((format!("LeonidaSub/{lossy}"), path, true));
+                } else if regular(&path, false) {
+                    extras.push((format!("LeonidaSub/{lossy}"), path, false));
+                }
             }
         }
         extras.sort_by(|a, b| a.0.cmp(&b.0));
@@ -460,7 +473,7 @@ fn collect_purge_targets(mods: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
 
 fn leonida_dir_would_be_empty(mods: &Path, removed_files: &[String], purged: &[String]) -> bool {
     let leonida_dir = mods.join("LeonidaSub");
-    if !leonida_dir.is_dir() {
+    if !leonida_pack::discovery::regular(&leonida_dir, true) {
         return false;
     }
     let Ok(entries) = fs::read_dir(&leonida_dir) else {
@@ -479,6 +492,31 @@ fn leonida_dir_would_be_empty(mods: &Path, removed_files: &[String], purged: &[S
 pub enum Maintenance {
     Repair,
     Uninstall,
+}
+
+fn same_dest_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn append_disabled_plugin_variants(mods: &Path, custom: &[String], list: &mut Vec<String>) {
+    let custom_paths: Vec<PathBuf> = custom.iter().map(|n| program_file_dest(mods, n)).collect();
+    let mut listed_paths: Vec<PathBuf> = list.iter().map(|n| program_file_dest(mods, n)).collect();
+    for variant in DISABLED_PLUGIN_VARIANTS {
+        let dest = mods.join(variant);
+        if leonida_pack::discovery::regular(&dest, false)
+            && !custom_paths.iter().any(|p| same_dest_path(p, &dest))
+            && !listed_paths.iter().any(|p| same_dest_path(p, &dest))
+        {
+            listed_paths.push(dest);
+            list.push(variant.to_owned());
+        }
+    }
 }
 
 pub fn maintain(
@@ -521,14 +559,7 @@ pub fn maintain(
             .collect::<Vec<_>>()
     };
     if !repair {
-        for variant in DISABLED_PLUGIN_VARIANTS {
-            if mods.join(variant).is_file()
-                && !program.custom.iter().any(|c| c == variant)
-                && !list.iter().any(|f| f == variant)
-            {
-                list.push(variant.to_owned());
-            }
-        }
+        append_disabled_plugin_variants(mods, &program.custom, &mut list);
         if program.before.version.is_some() {
             list.push(RECEIPT.to_owned());
         }
@@ -555,10 +586,7 @@ pub fn maintain(
         if repair {
             program.permit(save)?;
             recovered = commit(mods, stage, None, &program)?;
-            if let Some(db) = leonida_pack::agent_cli::db_dir_candidates(mods)
-                .into_iter()
-                .find(|d| d.is_dir())
-            {
+            if let Some(db) = repair_radio_db(mods) {
                 index_radio_best_effort(&mods.join("leonidasub-pack.exe"), target, &db, &|_| {});
             }
         } else {
@@ -568,18 +596,30 @@ pub fn maintain(
             {
                 leonida_pack::discovery::disable_pengvin_mod(mods)?;
             }
+            for disabled_dir in [
+                mods.join(".disabled"),
+                mods.join("plugins").join(".disabled"),
+            ] {
+                if leonida_pack::discovery::regular(&disabled_dir, true) {
+                    let _ = fs::remove_dir(&disabled_dir);
+                }
+            }
             if purge {
                 for (_, path, is_dir) in &purge_targets {
                     if *is_dir {
-                        fs::remove_dir_all(path)
-                            .with_context(|| format!("无法删除目录 {}", path.display()))?;
-                    } else if path.symlink_metadata().is_ok() {
+                        if leonida_pack::discovery::regular(path, true) {
+                            fs::remove_dir_all(path)
+                                .with_context(|| format!("无法删除目录 {}", path.display()))?;
+                        }
+                    } else if leonida_pack::discovery::regular(path, false) {
                         fs::remove_file(path)
                             .with_context(|| format!("无法删除文件 {}", path.display()))?;
                     }
                 }
                 let leonida_dir = mods.join("LeonidaSub");
-                if leonida_dir.is_dir() && fs::read_dir(&leonida_dir)?.next().is_none() {
+                if leonida_pack::discovery::regular(&leonida_dir, true)
+                    && fs::read_dir(&leonida_dir)?.next().is_none()
+                {
                     fs::remove_dir(&leonida_dir)
                         .with_context(|| format!("无法删除空目录 {}", leonida_dir.display()))?;
                     purged.push("LeonidaSub".to_owned());
@@ -657,5 +697,50 @@ mod tests {
             &db,
             &|_| {}
         ));
+    }
+
+    #[test]
+    fn repair_radio_db_skips_empty_local_dir_and_picks_native_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins = dir.path().join("native").join("plugins");
+        let empty_local = plugins.join("LeonidaSub").join("db");
+        let native_db = dir.path().join("native").join("LeonidaSub").join("db");
+        fs::create_dir_all(&empty_local).unwrap();
+        fs::create_dir_all(native_db.join("radio")).unwrap();
+
+        assert_eq!(repair_radio_db(&plugins), None);
+
+        fs::write(native_db.join("radio").join("tracks.sqlite"), b"stub").unwrap();
+        assert_eq!(repair_radio_db(&plugins), Some(native_db.clone()));
+
+        fs::write(native_db.join("radio").join("recordings.v1.json"), b"{}").unwrap();
+        assert_eq!(repair_radio_db(&plugins), None);
+    }
+
+    #[test]
+    fn disabled_plugin_variant_deduplicates_by_resolved_path_and_respects_custom() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path().join("mods");
+        fs::create_dir_all(mods.join(".disabled")).unwrap();
+        let disabled = mods.join(".disabled").join("LeonidaSub.asi");
+        fs::write(&disabled, b"plugin").unwrap();
+
+        // Unmodified disabled plugin already represented by logical key "LeonidaSub.asi".
+        let mut list = vec!["LeonidaSub.asi".to_owned()];
+        append_disabled_plugin_variants(&mods, &[], &mut list);
+        assert_eq!(list, vec!["LeonidaSub.asi"]);
+
+        // Modified disabled plugin in custom must not be added to removal list.
+        let mut custom_list = Vec::new();
+        append_disabled_plugin_variants(&mods, &["LeonidaSub.asi".to_owned()], &mut custom_list);
+        assert!(custom_list.is_empty());
+
+        // When an active LeonidaSub.asi also exists, an extra stale .off variant is included.
+        fs::write(mods.join("LeonidaSub.asi"), b"active").unwrap();
+        fs::write(mods.join("LeonidaSub.asi.off"), b"stale").unwrap();
+        let mut both_list = vec!["LeonidaSub.asi".to_owned()];
+        append_disabled_plugin_variants(&mods, &[], &mut both_list);
+        assert!(both_list.contains(&"LeonidaSub.asi.off".to_owned()));
+        assert!(both_list.contains(&".disabled/LeonidaSub.asi".to_owned()));
     }
 }

@@ -1,6 +1,6 @@
 use super::Installation;
 #[cfg(windows)]
-use super::{GAME, HOOK};
+use super::{GAME, HOOK, VISE_CORE};
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
 
@@ -126,6 +126,9 @@ pub fn running(target: &Installation) -> bool {
 
     let game = target.game.as_ref().map(|dir| dir.join(GAME));
     let hook = target.mods.join(HOOK);
+    let vise_core = target.mods.parent().map(|p| p.join(VISE_CORE));
+    let plugin_asi = crate::program::plugin_dest_for_mods(&target.mods);
+    let plugin_name = plugin_asi.file_name();
     let same = |a: &Path, b: &Path| {
         a == b
             || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x.as_os_str().eq_ignore_ascii_case(y.as_os_str()))
@@ -167,6 +170,10 @@ pub fn running(target: &Installation) -> bool {
                         let path = wide_path(&module.szExePath);
                         if let Some(file) = path.file_name() {
                             found = (file.eq_ignore_ascii_case(HOOK) && same(&path, &hook))
+                                || (file.eq_ignore_ascii_case(VISE_CORE)
+                                    && vise_core.as_ref().is_some_and(|p| same(&path, p)))
+                                || (plugin_name.is_some_and(|n| file.eq_ignore_ascii_case(n))
+                                    && same(&path, &plugin_asi))
                                 || (file.eq_ignore_ascii_case(GAME)
                                     && game.as_ref().is_some_and(|p| same(&path, p)));
                         }

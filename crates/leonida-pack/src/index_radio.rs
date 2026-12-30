@@ -17,14 +17,27 @@ pub fn run(archive: &Path, db: &Path) -> Result<()> {
 }
 
 pub fn find_audio_rpf_for_mods(mods_dir: &Path) -> Option<PathBuf> {
-    for root in mods_dir.ancestors().take(4) {
+    let base = std::path::absolute(mods_dir).unwrap_or_else(|_| mods_dir.to_path_buf());
+    for root in base.ancestors().take(4) {
         let candidate = root.join("audio.rpf");
         if candidate.is_file() {
             return Some(candidate);
         }
         if let Ok(line) = fs::read_to_string(root.join("game-dir.txt")) {
-            let path = Path::new(line.trim_start_matches('\u{feff}').trim().trim_matches('"'));
-            let candidate = root.join(path).join("audio.rpf");
+            let trimmed = line.trim_start_matches('\u{feff}').trim().trim_matches('"');
+            if trimmed.is_empty() {
+                continue;
+            }
+            let raw_path = Path::new(trimmed);
+            let game_dir = if raw_path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(crate::discovery::GAME))
+            {
+                raw_path.parent().unwrap_or(raw_path)
+            } else {
+                raw_path
+            };
+            let candidate = root.join(game_dir).join("audio.rpf");
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -211,6 +224,27 @@ mod tests {
         // Already indexed library is skipped.
         fs::write(radio.join("recordings.v1.json"), b"{}").unwrap();
         assert_eq!(unindexed_radio_db(&mods), None);
+    }
+
+    #[test]
+    fn find_audio_rpf_strips_game_exe_filename_from_game_dir_txt() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mods = root.join("Larp").join("mods");
+        let game = root.join("Game");
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&game).unwrap();
+
+        let rpf = game.join("audio.rpf");
+        fs::write(&rpf, b"rpf-stub").unwrap();
+        let exe_path = game.join("Game_Scarlett_Master.EXE");
+        fs::write(
+            root.join("Larp").join("game-dir.txt"),
+            format!("\"{}\"\r\n", exe_path.display()),
+        )
+        .unwrap();
+
+        assert_eq!(find_audio_rpf_for_mods(&mods), Some(rpf));
     }
 
     #[test]

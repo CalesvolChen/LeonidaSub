@@ -107,6 +107,7 @@ fn is_pengvin_target(mods_dir: &Path) -> bool {
 }
 
 fn normalize_update_mods_dir(mods_dir: &Path) -> PathBuf {
+    let mods_dir = std::path::absolute(mods_dir).unwrap_or_else(|_| mods_dir.to_path_buf());
     let is_pengvin_subdir = mods_dir
         .file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case(discovery::PENGVIN_MOD_ID))
@@ -119,7 +120,7 @@ fn normalize_update_mods_dir(mods_dir: &Path) -> PathBuf {
             }
         }
     }
-    mods_dir.to_path_buf()
+    mods_dir
 }
 
 fn detect_target_platform(mods_dir: &Path) -> TargetPlatform {
@@ -357,9 +358,12 @@ fn installed_version(dir: &Path) -> Result<String> {
 }
 
 fn find_db_dir_with_languages(mods_dir: &Path) -> Option<PathBuf> {
-    crate::agent_cli::db_dir_candidates(mods_dir)
-        .into_iter()
-        .find(|db| db.join("languages").is_dir())
+    let candidates = crate::agent_cli::db_dir_candidates(mods_dir);
+    candidates
+        .iter()
+        .find(|db| !installed_community_locales(db).is_empty())
+        .or_else(|| candidates.iter().find(|db| db.join("languages").is_dir()))
+        .cloned()
 }
 
 fn installed_community_locales(db_dir: &Path) -> Vec<String> {
@@ -995,6 +999,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(find_db_dir_with_languages(&plugins), Some(custom_db));
+    }
+
+    #[test]
+    fn find_db_dir_with_languages_skips_empty_local_and_respects_explicit_empty_db_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let plugins = root.join("native/plugins");
+        let local_db = plugins.join("LeonidaSub/db");
+        let native_db = root.join("native/LeonidaSub/db");
+        fs::create_dir_all(local_db.join("languages")).unwrap();
+        fs::create_dir_all(native_db.join("languages/zh-Hans")).unwrap();
+        fs::write(native_db.join("languages/zh-Hans/music.sqlite"), b"stub").unwrap();
+
+        assert_eq!(find_db_dir_with_languages(&plugins), Some(native_db));
+
+        fs::write(
+            plugins.join("LeonidaSub.toml"),
+            "[general]\ndb_dir = \"custom-empty\"\n",
+        )
+        .unwrap();
+        assert_eq!(find_db_dir_with_languages(&plugins), None);
     }
 
     #[test]

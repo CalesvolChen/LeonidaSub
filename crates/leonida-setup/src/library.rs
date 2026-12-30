@@ -228,7 +228,10 @@ pub fn plan(target: &Installation, manual: Option<&Path>) -> Result<Plan> {
     } else {
         default.clone()
     };
-    let redirect = db != default || configured.as_ref().is_some_and(|p| p != &db);
+    let redirect = db != default
+        || configured
+            .as_ref()
+            .is_some_and(|p| target.mods.join(p) != db);
     let migrate_from = bogdy_previous_mods(&target.mods)
         .into_iter()
         .map(|mods| mods.join("LeonidaSub/db"))
@@ -302,5 +305,23 @@ mod tests {
         assert!(!migration.db.join("music/extra.exe").exists());
         assert_eq!(fs::read(partial.join("tracks.sqlite")).unwrap(), b"broken");
         assert!(migrate(&source, &migration.db).is_err());
+    }
+
+    #[test]
+    fn relative_default_db_dir_does_not_trigger_spurious_redirect() {
+        let temp = tempfile::tempdir().unwrap();
+        let mods = temp.path().join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(mods.join(CONFIG), "[general]\ndb_dir = \"LeonidaSub/db\"\n").unwrap();
+        let target = Installation {
+            mods: mods.clone(),
+            game: None,
+            kind: crate::discovery::RuntimeKind::ViceHook,
+            launcher: None,
+            hints: Vec::new(),
+        };
+        let planned = plan(&target, None).unwrap();
+        assert_eq!(planned.db, mods.join("LeonidaSub/db"));
+        assert!(!planned.redirect);
     }
 }

@@ -500,6 +500,25 @@ pub fn associated_game(mods: &Path) -> Option<PathBuf> {
     None
 }
 
+fn find_child_dir(parent: &Path, name: &str) -> Option<PathBuf> {
+    let direct = parent.join(name);
+    if regular(&direct, true) {
+        return Some(direct);
+    }
+    #[cfg(not(windows))]
+    {
+        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+            if entry.file_name().eq_ignore_ascii_case(name) {
+                let path = entry.path();
+                if regular(&path, true) {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn backup(path: &Path) -> bool {
     path.iter().any(|part| {
         let name = part.to_string_lossy().to_ascii_lowercase();
@@ -608,20 +627,25 @@ impl Search {
         self.probe_runner(root, default_kind);
         // Native-mode launchers keep the runner (vise_core.dll / ViceHook.dll) and its
         // plugins/ or mods/ directories one fixed `native/` layer below the game root.
-        let native = root.join("native");
-        if regular(&native, true) && !backup(&native) {
-            self.probe_runner(&native, default_kind);
+        if !root
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("native"))
+        {
+            if let Some(native) =
+                find_child_dir(root, "native").filter(|p| regular(p, true) && !backup(p))
+            {
+                self.probe_runner(&native, default_kind);
+            }
         }
     }
 
     fn probe_runner(&mut self, root: &Path, default_kind: RuntimeKind) {
         // Pure VISE detection: runner dir has vise_core.dll -> target plugins/
         if regular(&root.join(VISE_CORE), false) {
-            let plugins = root.join("plugins");
-            if regular(&plugins, true) {
+            if let Some(plugins) = find_child_dir(root, "plugins") {
                 self.add_candidate(plugins, RuntimeKind::VisePure, associated_game(root));
-                return;
             }
+            return;
         }
         if is_pure_vise_dir(root) {
             self.add_candidate(
@@ -631,7 +655,12 @@ impl Search {
             );
             return;
         }
-        for path in [root.to_owned(), root.join("mods"), root.join("bin/mods")] {
+        let candidates = [
+            Some(root.to_owned()),
+            find_child_dir(root, "mods"),
+            find_child_dir(root, "bin").and_then(|bin| find_child_dir(&bin, "mods")),
+        ];
+        for path in candidates.into_iter().flatten() {
             if regular(&path.join(HOOK), false) {
                 let kind = if path.join(".keystone").exists() {
                     RuntimeKind::Keystone
@@ -1526,6 +1555,7 @@ mod tests {
 
         let mut probe = Search::default();
         probe.probe(&game);
+        assert_eq!(probe.candidates.len(), 1);
         let probed = probe.finish(None).unwrap();
         assert_eq!(probed.len(), 1);
         assert_eq!(canon(&probed[0].mods), canon(&plugins));
@@ -1536,6 +1566,30 @@ mod tests {
         assert_eq!(scanned.len(), 1);
         assert_eq!(canon(&scanned[0].mods), canon(&plugins));
         assert_eq!(scanned[0].kind, RuntimeKind::VisePure);
+    }
+
+    #[test]
+    fn fresh_vise_without_plugins_and_nested_native_are_not_misclassified() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("GTAVI-fresh-vise");
+        let native = game.join("native");
+        let nested_native = native.join("native");
+        let nested_plugins = nested_native.join("plugins");
+        fs::create_dir_all(&native).unwrap();
+        fs::write(game.join(GAME), []).unwrap();
+        fs::write(native.join(VISE_CORE), b"vise").unwrap();
+        fs::write(native.join(HOOK), b"bridge").unwrap();
+
+        let mut probe = Search::default();
+        probe.probe(&game);
+        assert!(probe.candidates.is_empty());
+
+        fs::create_dir_all(&nested_plugins).unwrap();
+        fs::write(nested_native.join(VISE_CORE), b"nested").unwrap();
+        assert!(matches!(
+            discover(Some(&native)),
+            Err(DiscoveryError::NotFoundInExplicit(_))
+        ));
     }
 
     #[cfg(windows)]
