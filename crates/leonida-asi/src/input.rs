@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, GUITHREADINFO,
+    IsWindow, IsWindowVisible, GUITHREADINFO,
 };
 
 struct Keyboard {
@@ -271,7 +271,7 @@ pub fn accepts_input(target: usize) -> bool {
     let owner = HWND(target as *mut _);
     unsafe {
         let foreground = GetForegroundWindow();
-        if (!foreground.0.is_null() && foreground != owner)
+        if (!foreground.0.is_null() && IsWindow(foreground).as_bool() && foreground != owner)
             || !IsWindowVisible(owner).as_bool()
             || IsIconic(owner).as_bool()
         {
@@ -353,6 +353,19 @@ pub unsafe extern "C" fn on_keyboard(
     if !IS_PRIMARY_INSTANCE.load(Ordering::Relaxed) || is_up != 0 || was_down != 0 {
         return;
     }
+    let down = |key| GetKeyState(key) < 0;
+    if vk == 0x1b && with_alt == 0 && !down(0x11) && !down(0x10) && !down(0x5b) && !down(0x5c) {
+        let panel_target = KEYBOARD
+            .lock()
+            .as_ref()
+            .and_then(|s| s.panel_open.then_some(s.target));
+        if let Some(target) = panel_target.filter(|&target| accepts_input(target)) {
+            if let Some(state) = KEYBOARD.lock().as_mut().filter(|s| s.target == target) {
+                state.pending.push(Chord { vk: 0x1b, mods: 0 });
+            }
+            return;
+        }
+    }
     if Chord::interrupts(vk, with_alt != 0) {
         if vk == 0x1b {
             crate::EXIT_PREVIEW.store(true, Ordering::Release);
@@ -364,7 +377,6 @@ pub unsafe extern "C" fn on_keyboard(
     if !Chord::accepts_key(vk) {
         return;
     }
-    let down = |key| GetKeyState(key) < 0;
     if down(0x5b) || down(0x5c) {
         return;
     }

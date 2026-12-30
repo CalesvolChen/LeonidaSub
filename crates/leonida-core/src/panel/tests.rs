@@ -58,7 +58,7 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
         assert_eq!(view.page, index);
         assert!(view.rows.len() <= 12);
         assert_eq!(
-            view.hints[2].0 == "=",
+            view.hints[2].0 == "Enter",
             matches!(TABS[index], M::Keys | M::Layout)
         );
         for (i, item) in page.iter().enumerate() {
@@ -282,7 +282,10 @@ fn layout_hints_follow_the_active_input_and_match_the_action() {
     assert!(cfg.radio.offset_x > x);
     press(&mut panel, &mut cfg, 0xbd);
     assert_eq!(cfg.radio.offset_x, x);
-    assert_eq!(panel.view(&cfg, "en", &languages).hints[2].0, "− / =");
+    let kb_view = panel.view(&cfg, "en", &languages);
+    assert_eq!(kb_view.hints[0].0, "Tab");
+    assert_eq!(kb_view.hints[1].0, "↑ / ↓");
+    assert_eq!(kb_view.hints[2].0, "← / →");
     press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_UP);
     assert_eq!(press(&mut panel, &mut cfg, VK_GAMEPAD_A), Event::EditLayout);
     assert!(!panel.open);
@@ -471,4 +474,124 @@ fn reset_restores_all_extended_fields_and_panel_displays_all_languages_and_custo
     cfg.music.offset_x = 0.05;
     MusicX.adjust(&mut cfg, &[], false);
     assert!((cfg.music.offset_x - 0.04).abs() < 1e-6);
+}
+
+#[test]
+fn natural_keyboard_navigation_and_capture_controls() {
+    let mut cfg = LeonidaConfig::default();
+    let mut panel = Settings::default();
+    let languages = BTreeMap::new();
+
+    // Open panel with default hotkey (`\`).
+    assert_eq!(press(&mut panel, &mut cfg, 0xdc), Event::None);
+    assert!(panel.open);
+    let view = panel.view(&cfg, "en", &languages);
+    assert_eq!(view.hints[0].0, "Tab");
+    assert_eq!(view.hints[1].0, "↑ / ↓");
+    assert_eq!(view.hints[2].0, "← / →");
+
+    // Tab advances page; Shift+Tab moves backward (with wrap-around).
+    assert_eq!(press(&mut panel, &mut cfg, 0x09), Event::None);
+    assert_eq!(panel.page, 1);
+    assert_eq!(
+        panel.input(
+            Chord {
+                vk: 0x09,
+                mods: crate::controls::SHIFT,
+            },
+            &mut cfg,
+            &[],
+        ),
+        Event::None
+    );
+    assert_eq!(panel.page, 0);
+    assert_eq!(
+        panel.input(
+            Chord {
+                vk: 0x09,
+                mods: crate::controls::SHIFT,
+            },
+            &mut cfg,
+            &[],
+        ),
+        Event::None
+    );
+    assert_eq!(panel.page, TABS.len() - 1);
+    assert_eq!(press(&mut panel, &mut cfg, 0x09), Event::None);
+    assert_eq!(panel.page, 0);
+
+    // Arrow Up/Down move selection; Left/Right/Enter adjust values.
+    assert_eq!(press(&mut panel, &mut cfg, 0x28), Event::None);
+    assert_eq!(panel.row, 1);
+    assert_eq!(press(&mut panel, &mut cfg, 0x26), Event::None);
+    assert_eq!(panel.row, 0);
+    assert_eq!(press(&mut panel, &mut cfg, 0x27), Event::Changed);
+    assert!(!cfg.general.enabled);
+    assert_eq!(press(&mut panel, &mut cfg, 0x25), Event::Changed);
+    assert!(cfg.general.enabled);
+    assert_eq!(press(&mut panel, &mut cfg, 0x0d), Event::Changed);
+    assert!(!cfg.general.enabled);
+
+    // Navigate to Keys tab via Shift+Tab x2 (page 0 -> 5 -> 4).
+    for _ in 0..2 {
+        panel.input(
+            Chord {
+                vk: 0x09,
+                mods: crate::controls::SHIFT,
+            },
+            &mut cfg,
+            &[],
+        );
+    }
+    assert_eq!(TABS[panel.page], M::Keys);
+    assert_eq!(panel.item(), Binding(Action::Panel));
+    assert_eq!(panel.view(&cfg, "en", &languages).hints[2].0, "Enter");
+
+    // Enter starts capture on Panel binding; Esc cancels without closing panel.
+    assert_eq!(press(&mut panel, &mut cfg, 0x0d), Event::None);
+    assert!(panel.capturing);
+    let cap_panel_view = panel.view(&cfg, "en", &languages);
+    assert_eq!(cap_panel_view.hints.len(), 1);
+    assert_eq!(cap_panel_view.hints[0].0, "Esc");
+    assert_eq!(press(&mut panel, &mut cfg, 0x1b), Event::None);
+    assert!(!panel.capturing);
+    assert!(panel.open);
+
+    // Move to Toggle binding: Del and Backspace clear binding, legacy `-` cancels, `=` clears.
+    assert_eq!(press(&mut panel, &mut cfg, 0x28), Event::None);
+    assert_eq!(press(&mut panel, &mut cfg, 0x28), Event::None);
+    assert_eq!(panel.item(), Binding(Action::Toggle));
+
+    assert_eq!(press(&mut panel, &mut cfg, 0x0d), Event::None);
+    assert!(panel.capturing);
+    let cap_toggle_view = panel.view(&cfg, "en", &languages);
+    assert_eq!(cap_toggle_view.hints[0].0, "Del");
+    assert_eq!(cap_toggle_view.hints[1].0, "Esc");
+    assert_eq!(press(&mut panel, &mut cfg, 0x08), Event::Changed);
+    assert!(!panel.capturing);
+    assert_eq!(cfg.hotkeys.toggle_overlay_vk, 0);
+
+    // Rebind, then clear with Delete (`0x2e`).
+    assert_eq!(press(&mut panel, &mut cfg, 0x0d), Event::None);
+    assert_eq!(press(&mut panel, &mut cfg, 0xbe), Event::Changed);
+    assert_eq!(cfg.hotkeys.toggle_overlay_vk, 0xbe);
+    assert_eq!(press(&mut panel, &mut cfg, 0x0d), Event::None);
+    assert_eq!(press(&mut panel, &mut cfg, 0x2e), Event::Changed);
+    assert!(!panel.capturing);
+    assert_eq!(cfg.hotkeys.toggle_overlay_vk, 0);
+
+    // Legacy `-` cancels capture; legacy `=` clears binding.
+    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::None);
+    assert!(panel.capturing);
+    assert_eq!(press(&mut panel, &mut cfg, 0xbd), Event::None);
+    assert!(!panel.capturing);
+    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::None);
+    assert_eq!(press(&mut panel, &mut cfg, 0xbe), Event::Changed);
+    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::None);
+    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::Changed);
+    assert_eq!(cfg.hotkeys.toggle_overlay_vk, 0);
+
+    // Esc closes the open panel when not capturing.
+    assert_eq!(press(&mut panel, &mut cfg, 0x1b), Event::None);
+    assert!(!panel.open);
 }

@@ -29,6 +29,26 @@ pub type ScriptMain = unsafe extern "C" fn();
 
 pub type VhPauseRowFn = unsafe extern "C" fn(id: c_int, ctx: *mut c_void);
 
+#[repr(C)]
+pub struct VhPresentInfo {
+    pub size: u32,
+    pub _pad: u32,
+    pub swapchain: *mut c_void,
+    pub command_queue: *mut c_void,
+    pub device: *mut c_void,
+    pub command_list: *mut c_void,
+    pub back_buffer: *mut c_void,
+    pub rtv: usize,
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub _pad2: u32,
+}
+
+const _: () = assert!(size_of::<VhPresentInfo>() == 72);
+
+pub type VhPresentFn = unsafe extern "C" fn(info: *const VhPresentInfo, ctx: *mut c_void);
+
 pub const VH_BLOCK_KEYBOARD: u32 = 1;
 pub const VH_BLOCK_PAD_NAV: u32 = 2;
 pub const VH_BLOCK_MOUSE: u32 = 4;
@@ -145,6 +165,9 @@ pub struct ViceHookApi {
         ) -> c_int,
     >,
     pub pause_row_remove: Option<unsafe extern "C" fn(id: c_int) -> Bool>,
+    pub present_register: Option<unsafe extern "C" fn(cb: VhPresentFn, ctx: *mut c_void) -> c_int>,
+    pub present_unregister: Option<unsafe extern "C" fn(id: c_int) -> Bool>,
+    pub present_seen: Option<unsafe extern "C" fn() -> Bool>,
 }
 
 static INSTANCE: OnceCell<ViceHook> = OnceCell::new();
@@ -246,6 +269,9 @@ impl ViceHook {
                 hold_game_pad: resolve_opt(module, b"holdGamePad\0"),
                 pause_row_add: resolve_opt(module, b"pauseRowAdd\0"),
                 pause_row_remove: resolve_opt(module, b"pauseRowRemove\0"),
+                present_register: resolve_opt(module, b"presentRegister\0"),
+                present_unregister: resolve_opt(module, b"presentUnregister\0"),
+                present_seen: resolve_opt(module, b"presentSeen\0"),
             };
 
             Ok(Self { module, api })
@@ -523,6 +549,31 @@ impl ViceHook {
 
     pub fn pause_row_remove(&self, id: i32) -> bool {
         let Some(f) = self.api.pause_row_remove else {
+            return false;
+        };
+        id > 0 && unsafe { f(id) != 0 }
+    }
+
+    #[inline]
+    pub fn supports_present_callback(&self) -> bool {
+        self.api.present_register.is_some() && self.api.present_unregister.is_some()
+    }
+
+    #[inline]
+    pub fn present_seen(&self) -> bool {
+        self.api.present_seen.is_some_and(|f| unsafe { f() != 0 })
+    }
+
+    /// # Safety
+    /// `ctx` must remain valid for any callback invocation until `present_unregister` returns.
+    pub unsafe fn present_register(&self, cb: VhPresentFn, ctx: *mut c_void) -> Option<i32> {
+        let f = self.api.present_register?;
+        let id = f(cb, ctx);
+        (id > 0).then_some(id)
+    }
+
+    pub fn present_unregister(&self, id: i32) -> bool {
+        let Some(f) = self.api.present_unregister else {
             return false;
         };
         id > 0 && unsafe { f(id) != 0 }

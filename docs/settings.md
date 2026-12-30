@@ -6,7 +6,7 @@ Open the six-tab settings panel with `\` or **LB + RB + D-Pad Down**. On native 
 
 ## Subtitles
 
-Press `\` to open or close settings, even with subtitles hidden. **End** changes pages. **PgUp** and **PgDn** select a row. Use **−** or **=** to change it. The plugin saves the change immediately.
+Press `\` to open or close settings, even with subtitles hidden. Use **Tab** (**Shift+Tab**) to switch pages, **↑ / ↓** to select a row, **← / →** to adjust, **Enter** to confirm, **Esc** to close the panel or cancel shortcut capture, and **Backspace / Delete** to unbind (**End**, **PgUp / PgDn**, and **− / =** remain supported). The plugin saves the change immediately.
 
 ![](assets/settings-en-subtitles.png)
 
@@ -32,7 +32,7 @@ Choose the board position (switching it clears any manual board offset), banner 
 
 ## Advanced
 
-On [Advanced](assets/settings-en-advanced.png) (11 rows), switch immediately between Auto (`auto`), DirectComposition (`dcomp`), Single swap chain (`single_swapchain`), Layered window (`layered`), and ViceHook texture overlay (`vicehook`). On native Windows, `auto` / `dcomp` has the lowest overhead (dedicated GPU layers, up to 240 Hz and HDR), `vicehook` is for OBS Game Capture (`in_frame=1`), Wine/Proton, or macOS, and `layered` (60 FPS cap) is a driver fallback. You can also toggle **Hide when unfocused**, adjust pedestrian line-of-sight checks, **Speaker distance**, **Start fading at**, and **On-screen speakers**, toggle **Require Alt**, enable **Diagnostic logging**, trigger **Export diagnostics** to save a sanitized `LeonidaSub.diag.txt` report, configure **Auto update** (`Auto` / `Notify` / `Off`), and trigger **Check updates** to check and apply updates live in the background. Reducing the maximum distance brings the fade start within that range.
+On [Advanced](assets/settings-en-advanced.png) (11 rows), switch immediately between Auto (`auto`), DirectComposition (`dcomp`), Single swap chain (`single_swapchain`), Layered window (`layered`), and ViceHook texture overlay (`vicehook`). On native Windows, `auto` / `dcomp` has the lowest overhead (dedicated GPU layers, up to 240 Hz and HDR). On hosts exposing `presentRegister` (ViceHook 0.35+ with `in_frame=1`), `vicehook` automatically uses `D3D11On12` per-present overhead drawing with zero external window, locked to native game VRR frame rate for VRR monitors; it is also for OBS Game Capture (`in_frame=1`), Wine/Proton, or macOS. `layered` (60 FPS cap) is a driver fallback. You can also toggle **Hide when unfocused**, adjust pedestrian line-of-sight checks, **Speaker distance**, **Start fading at**, and **On-screen speakers**, toggle **Require Alt**, enable **Diagnostic logging**, trigger **Export diagnostics** to save a sanitized `LeonidaSub.diag.txt` report, configure **Auto update** (`Auto` / `Notify` / `Off`), and trigger **Check updates** to check and apply updates live in the background. Reducing the maximum distance brings the fade start within that range.
 
 **Diagnostic logging** adds details about dispatch, nearby speech, car radio and performance to `LeonidaSub.probe.log`. To check reception, press **Pause** and look for `reason` in [`[M3_RX]`](police.en.md#reading-m3_rx).
 
@@ -42,9 +42,9 @@ With **Require Alt** enabled, hold Alt to use shortcuts, including the settings 
 
 With the panel closed, **PgUp** toggles visibility and the **semicolon** key changes subtitle language. **PgDn** switches translated and bilingual captions for car radio, pedestrians and police. It leaves lyrics, disabled channels and original-only text alone. **End** toggles the preview. **Pause** writes diagnostics.
 
-On native Linux, rebind actions in PengVIn’s hotkey menu. For the ASI plugin, on [Shortcuts](assets/settings-en-shortcuts.png), select an action and press **=**. Hold Ctrl, Shift or Alt first if needed, then press the key. Press **−** to cancel or **=** again to clear the binding. Keep a key assigned to **Open settings**. If [Shortcut unavailable](assets/settings-en-conflict.png) appears, choose another key. The panel checks duplicate and reserved keys. Other mods may have custom bindings.
+On native Linux, rebind actions in PengVIn’s hotkey menu. For the ASI plugin, on [Shortcuts](assets/settings-en-shortcuts.png), select an action and press **Enter** (or **=**). Hold Ctrl, Shift or Alt first if needed, then press the key. Press **Esc** (or **−**) to cancel, or press **Backspace / Delete** (or **=** again) to clear the binding. Keep a key assigned to **Open settings**. If [Shortcut unavailable](assets/settings-en-conflict.png) appears, choose another key. The panel checks duplicate and reserved keys. Other mods may have custom bindings.
 
-Select **Restore defaults** and press **=** to reset all panel options and shortcuts. Settings available only in the file are preserved.
+Select **Restore defaults** and press **Enter** (or **=**) to reset all panel options and shortcuts. Settings available only in the file are preserved.
 
 ## Layout
 
@@ -53,7 +53,7 @@ Select **Restore defaults** and press **=** to reset all panel options and short
 Close settings and press **End**, or choose **Layout → Layout preview**. Drag the radio, lyrics, police dispatch or police tactical board frame with the left mouse button. Release to save its position. Right-click a frame to return it to its default position. Exit with **End**, **Esc** or the controller’s **B** button. Switching away from the game cancels an unfinished drag.
 
 - **Layout** controls radio, lyrics and police tactical board (`card_offset_x` / `card_offset_y`) placement plus radio and lyrics width. Dragging lyrics aligns text left, center or right by horizontal position, and the lyrics box height adapts to `max_visible_lines` so 1–2 lines can sit flush at the top or bottom edge. **Police** controls dispatch caption position and width. By default, dispatch follows the radio width.
-- Position changes use a percentage of the screen dimensions. Negative values move left or up. If the pointer is unavailable, use **PgUp / PgDn** and **− / =**, or the D-pad. Use **LB / RB** to switch tabs.
+- Position changes use a percentage of the screen dimensions. Negative values move left or up. If the pointer is unavailable, use **↑ / ↓** and **← / →** (or **PgUp / PgDn** and **− / =**), or the D-pad. Use **Tab** (**Shift+Tab**) or **LB / RB** to switch tabs.
 - Use a channel’s reset to restore its position and appearance. **Reset all layouts** restores all four layout groups without changing language, key bindings or subtitle data.
 
 ## Editing the file

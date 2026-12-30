@@ -9,6 +9,7 @@ mod layout;
 pub mod lyrics;
 pub mod overhead;
 pub mod police;
+pub mod present_dx12;
 pub mod radio;
 mod settings;
 pub mod text;
@@ -24,6 +25,7 @@ pub use overhead::{
     compute_overhead_font_px, solve_overhead_layout, OverheadAnimator, OverheadBoxInput,
     PlacedOverheadBox, ScreenRect,
 };
+pub use present_dx12::Dx12PresentOverhead;
 pub use vicehook_backend::{
     backend_fallback_chain, resolve_auto_backend, EnvironmentProbe, VicehookRenderer,
     VicehookTextureOps,

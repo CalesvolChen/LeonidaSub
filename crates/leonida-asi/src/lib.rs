@@ -23,8 +23,8 @@ use leonida_core::placement::{Edit, LayoutEditor};
 use leonida_core::snapshot::HudSnapshot;
 use leonida_probe::{LiveProbeEngine, ResolvedAnchors};
 use leonida_render::{
-    emergency_hide_overlay_hwnd, resolve_auto_backend, EnvironmentProbe, OverlayHost,
-    OverlayHostOptions, VicehookRenderer, VicehookTextureOps,
+    emergency_hide_overlay_hwnd, present_dx12, resolve_auto_backend, Dx12PresentOverhead,
+    EnvironmentProbe, OverlayHost, OverlayHostOptions, VicehookRenderer, VicehookTextureOps,
 };
 use leonida_vicehook::abi::{
     VH_BLOCK_KEYBOARD, VH_BLOCK_MOUSE, VH_BLOCK_MOUSE_POINTER, VH_BLOCK_PAD_NAV,
@@ -32,7 +32,7 @@ use leonida_vicehook::abi::{
 use leonida_vicehook::{ViceHook, ViceHookHost};
 use parking_lot::RwLock;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
@@ -53,11 +53,56 @@ static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
 static HIDE_ON_INTERRUPT: AtomicBool = AtomicBool::new(false);
 static EXIT_PREVIEW: AtomicBool = AtomicBool::new(false);
 static OVERLAY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
+static PRESENT_CB_ID: AtomicI32 = AtomicI32::new(0);
 
 const XINPUT_PAD_NAV_MASK: u32 = 0x330F;
 
 struct VicehookBackendOps {
     vh: &'static ViceHook,
+}
+
+struct PresentOverheadSession {
+    inner: *mut Dx12PresentOverhead,
+}
+
+impl PresentOverheadSession {
+    fn register(vh: &ViceHook, snap: HudSnapshot, cfg: LeonidaConfig) -> Option<Self> {
+        let raw = Box::into_raw(Box::new(Dx12PresentOverhead::new(snap, cfg)));
+        match unsafe { vh.present_register(present_dx12::present_callback, raw.cast()) } {
+            Some(id) => {
+                PRESENT_CB_ID.store(id, Ordering::Release);
+                Some(Self { inner: raw })
+            }
+            None => {
+                unsafe { drop(Box::from_raw(raw)) };
+                None
+            }
+        }
+    }
+
+    fn update(&self, snap: HudSnapshot, cfg: LeonidaConfig) {
+        unsafe { (*self.inner).update(snap, cfg) };
+    }
+
+    fn is_active(&self) -> bool {
+        unsafe { (*self.inner).is_active() }
+    }
+
+    fn has_failed(&self) -> bool {
+        unsafe { (*self.inner).has_failed() }
+    }
+}
+
+impl Drop for PresentOverheadSession {
+    fn drop(&mut self) {
+        let id = PRESENT_CB_ID.swap(0, Ordering::AcqRel);
+        if id > 0 {
+            if let Some(vh) = ViceHook::get() {
+                vh.present_unregister(id);
+            }
+        }
+        unsafe { drop(Box::from_raw(self.inner)) };
+    }
 }
 
 impl VicehookTextureOps for VicehookBackendOps {
@@ -144,9 +189,11 @@ struct Session {
     hidden_until: Option<Instant>,
     overlay: Option<OverlayHost>,
     vicehook_renderer: Option<VicehookRenderer<VicehookBackendOps>>,
+    present_overhead: Option<PresentOverheadSession>,
     active_backend: RenderBackend,
     backend_fallbacks: Vec<String>,
     vicehook_init_failed: bool,
+    present_init_failed: bool,
     overlay_config: Arc<RwLock<LeonidaConfig>>,
     input_hwnd: Option<usize>,
     next_overlay_retry_at: Instant,
@@ -223,9 +270,11 @@ impl Session {
             hidden_until: None,
             overlay: None,
             vicehook_renderer: None,
+            present_overhead: None,
             active_backend: current_cfg.render.backend,
             backend_fallbacks: Vec::new(),
             vicehook_init_failed: false,
+            present_init_failed: false,
             overlay_config: Arc::new(RwLock::new(current_cfg.clone())),
             input_hwnd: None,
             next_overlay_retry_at: Instant::now(),
@@ -472,6 +521,7 @@ impl Session {
         }
         if next.render.backend != self.cfg.render.backend {
             self.vicehook_init_failed = false;
+            self.present_init_failed = false;
         }
         self.layout.discard_drag();
         self.cfg = next;
@@ -680,6 +730,7 @@ impl Session {
             OVERLAY_HWND_RAW.store(0, Ordering::Release);
             self.overlay.take();
         } else if !want_vicehook && self.vicehook_renderer.is_some() {
+            self.present_overhead.take();
             self.vicehook_renderer.take();
         }
 
@@ -853,6 +904,30 @@ impl Session {
             }
             self.current_snap.settings = Some(view);
         }
+        if self.vicehook_renderer.is_none() && self.present_overhead.is_some() {
+            self.present_overhead.take();
+        } else if self.vicehook_renderer.is_some()
+            && self.present_overhead.is_none()
+            && vh.supports_present_callback()
+            && !self.present_init_failed
+        {
+            match PresentOverheadSession::register(
+                vh,
+                self.current_snap.clone(),
+                self.overlay_config.read().clone(),
+            ) {
+                Some(po) => {
+                    engine.logger.line(
+                        "Overlay: presentRegister active for per-present DX12 overhead captions",
+                    );
+                    self.present_overhead = Some(po);
+                }
+                None => {
+                    self.present_init_failed = true;
+                }
+            }
+        }
+
         let dt_sec = self
             .last_frame_at
             .elapsed()
@@ -863,9 +938,27 @@ impl Session {
             if let Some((w, h)) = self.input_hwnd.and_then(window_client_size) {
                 renderer.resize(w, h);
             }
-            if let Err(err) =
-                renderer.render_frame(&self.current_snap, &self.overlay_config.read(), dt_sec)
-            {
+            let cfg_now = self.overlay_config.read().clone();
+            let mut skip_overhead = false;
+            let mut present_failed = false;
+            if let Some(po) = &self.present_overhead {
+                if po.has_failed() {
+                    present_failed = true;
+                } else {
+                    po.update(self.current_snap.clone(), cfg_now.clone());
+                    skip_overhead = po.is_active();
+                }
+            }
+            if present_failed {
+                self.present_overhead.take();
+                self.present_init_failed = true;
+                skip_overhead = false;
+                engine.logger.line(
+                    "Overlay: presentRegister D3D11On12 failed, falling back to VicehookRenderer overhead",
+                );
+            }
+            renderer.set_skip_overhead(skip_overhead);
+            if let Err(err) = renderer.render_frame(&self.current_snap, &cfg_now, dt_sec) {
                 engine
                     .logger
                     .line(&format!("[OVERLAY_ERR] VicehookRenderer: {err:#}"));
@@ -881,6 +974,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.present_overhead.take();
         self.updater.shutdown();
         if let Some(vh) = ViceHook::get() {
             if let Some((id, _)) = self.input_owner.take() {
@@ -956,6 +1050,10 @@ pub extern "system" fn DllMain(
             // ViceHook already removed callbacks before deleting a suspended fiber.
             // A deferred DLL detach must not re-enter its script registry under the loader lock.
             if let Some(vh) = ViceHook::get().filter(|_| !purged) {
+                let present_id = PRESENT_CB_ID.swap(0, Ordering::AcqRel);
+                if present_id > 0 {
+                    vh.present_unregister(present_id);
+                }
                 vh.keyboard_handler_unregister(on_keyboard);
                 vh.script_unregister(module);
             }

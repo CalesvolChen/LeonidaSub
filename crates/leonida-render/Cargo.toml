@@ -8,8 +8,14 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 leonida-core = { path = "../leonida-core" }
+leonida-vicehook = { path = "../leonida-vicehook" }
 parking_lot.workspace = true
-windows = { workspace = true, features = ["Foundation_Numerics", "Win32_Graphics_Imaging"] }
+windows = { workspace = true, features = [
+    "Foundation_Numerics",
+    "Win32_Graphics_Direct3D11on12",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Imaging",
+] }
 
 [[bin]]
 name = "leonida-preview"

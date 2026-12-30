@@ -142,6 +142,13 @@ impl OverlayRenderer {
         }
     }
 
+    fn set_visual_attached(&mut self, attached: bool) -> Result<()> {
+        match self {
+            Self::DComp(r) => r.set_visual_attached(attached),
+            Self::Layered(_) => Ok(()),
+        }
+    }
+
     fn has_active_lyrics(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
         match self {
             Self::DComp(r) => r.has_active_lyrics(snapshot, cfg),
@@ -594,6 +601,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
     let mut is_shown = false;
     let mut target_eligible = options.target_hwnd == 0;
     let mut last_hud_content = None;
+    let mut last_lyrics_content = None;
     let mut last_rendered_visible = false;
     let mut last_had_hud_content = false;
     let mut last_had_lyrics = false;
@@ -638,6 +646,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                 current = None;
                 is_shown = false;
                 last_hud_content = None;
+                last_lyrics_content = None;
                 last_had_lyrics = false;
                 overlay_hwnd_slot.store(0, Ordering::Release);
                 destroy_overlay_window(hwnd, class_module);
@@ -724,6 +733,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                         }
                         last_rect = rect;
                         last_hud_content = None;
+                        last_lyrics_content = None;
                     }
                     if let Some(r) = current.as_mut() {
                         display_hz = r.display_refresh_hz(rect);
@@ -756,6 +766,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                     display_hz = r.display_refresh_hz(last_rect);
                 }
                 last_hud_content = None;
+                last_lyrics_content = None;
                 next_retry = now + Duration::from_secs(3);
             }
         }
@@ -790,6 +801,9 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         );
         let actually_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
         if want_window_visible != is_shown || (want_window_visible && !actually_visible) {
+            if let Err(err) = renderer.set_visual_attached(want_window_visible) {
+                report_error(&err);
+            }
             unsafe {
                 let _ = ShowWindowAsync(
                     hwnd,
@@ -802,6 +816,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
             }
             is_shown = want_window_visible;
             last_hud_content = None;
+            last_lyrics_content = None;
         }
 
         // ShowWindowAsync may still be queued, or the pause watchdog may have hidden the HWND.
@@ -814,17 +829,21 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                 !is_shown && std::mem::take(&mut dump_pending),
             );
             last_hud_content = None;
+            last_lyrics_content = None;
             pacer.sleep(Duration::from_millis(if is_shown { 16 } else { 25 }));
             continue;
         }
         if is_shown {
+            let lyrics_hash = crate::dcomp::lyrics_content_hash(&snap, &cfg);
+            let lyrics_dirty =
+                lyrics_hash != last_lyrics_content || (lyrics_hash.is_none() && has_lyrics);
             let hud_dirty = dump_pending
                 || hud_content != last_hud_content
                 || snap.visible != last_rendered_visible
                 || has_hud_content != last_had_hud_content
                 || has_lyrics != last_had_lyrics;
             let hud_anim_due = hud_animating && (now - last_hud_frame) >= Duration::from_millis(66);
-            let plan = frame_update_plan(hud_dirty || hud_anim_due, has_lyrics, has_overhead);
+            let plan = frame_update_plan(hud_dirty || hud_anim_due, lyrics_dirty, has_overhead);
 
             if plan.any() {
                 let frame_start = Instant::now();
@@ -846,10 +865,17 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                         }
 
                         if !lost && plan.lyrics {
-                            if let Err(err) = r.update_lyrics_only(&snap, &cfg) {
-                                report_error(&err);
-                                if OverlayRenderer::device_lost(&err) {
-                                    lost = true;
+                            match r.update_lyrics_only(&snap, &cfg) {
+                                Ok(_) => {
+                                    last_lyrics_content = lyrics_hash;
+                                    last_had_lyrics = has_lyrics;
+                                }
+                                Err(err) => {
+                                    report_error(&err);
+                                    last_lyrics_content = None;
+                                    if OverlayRenderer::device_lost(&err) {
+                                        lost = true;
+                                    }
                                 }
                             }
                         }
@@ -886,12 +912,16 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                                 last_hud_frame = now;
                                 last_overhead_frame = now;
                                 last_hud_content = hud_content;
+                                last_lyrics_content = lyrics_hash;
                                 last_rendered_visible = snap.visible;
                                 last_had_hud_content = has_hud_content;
                                 last_had_lyrics = has_lyrics;
                             }
                             Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
-                            _ => last_hud_content = None,
+                            _ => {
+                                last_hud_content = None;
+                                last_lyrics_content = None;
+                            }
                         }
                     }
                     OverlayRenderer::Layered(r) => {
@@ -906,12 +936,16 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                                 last_hud_frame = now;
                                 last_overhead_frame = now;
                                 last_hud_content = hud_content;
+                                last_lyrics_content = lyrics_hash;
                                 last_rendered_visible = snap.visible;
                                 last_had_hud_content = has_hud_content;
                                 last_had_lyrics = has_lyrics;
                             }
                             Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
-                            _ => last_hud_content = None,
+                            _ => {
+                                last_hud_content = None;
+                                last_lyrics_content = None;
+                            }
                         }
                     }
                 }

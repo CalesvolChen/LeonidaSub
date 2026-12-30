@@ -18,7 +18,7 @@ use leonida_core::i18n::Locale;
 use leonida_core::snapshot::{NativeSubtitleSize, OverheadCaption};
 use leonida_core::{HudSnapshot, LeonidaConfig};
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 
@@ -28,9 +28,13 @@ pub const BASE_NATIVE_SUBTITLE_PX_1080P: f32 = 26.0;
 /// Deadzone in normalized screen coordinates (~0.75 px at 1080p, ~1.5 px at 4K) to suppress bone micro-jitter.
 const MICRO_JITTER_DEADZONE_SQ: f32 = (0.75 / 1920.0) * (0.75 / 1920.0);
 const TELEPORT_THRESHOLD_SQ: f32 = 0.18 * 0.18;
-const MAX_EXTRAPOLATION_SEC: f32 = 0.028;
-const VELOCITY_DAMP_GRACE_SEC: f32 = 0.048;
-const VELOCITY_BRAKE_RATE: f32 = 40.0;
+const DEFAULT_TICK_DT_SEC: f32 = 1.0 / 30.0;
+const MIN_TICK_DT_SEC: f32 = 0.008;
+const MAX_TICK_DT_SEC: f32 = 0.080;
+const MIN_RENDER_DELAY_SEC: f32 = 0.006;
+const MAX_RENDER_DELAY_SEC: f32 = 0.045;
+const MAX_EXTRAPOLATION_SEC: f32 = 0.016;
+const EXTRAP_DECAY_RATE: f32 = 50.0;
 const MAX_SCREEN_VELOCITY: f32 = 2.5;
 
 #[derive(Debug, Clone)]
@@ -38,21 +42,185 @@ pub struct ResolvedOverhead {
     pub caption: OverheadCaption,
 }
 
+#[inline]
+fn monotone_tangent(d0: f32, d1: f32) -> f32 {
+    if d0 * d1 <= 0.0 {
+        0.0
+    } else {
+        (2.0 * d0 * d1 / (d0 + d1)).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY)
+    }
+}
+
+#[inline]
+fn eval_hermite(p0: f32, p1: f32, m0: f32, m1: f32, dt: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    h00 * p0 + h10 * dt * m0 + h01 * p1 + h11 * dt * m1
+}
+
 #[derive(Debug, Clone)]
 struct TrackedOverhead {
     caption: OverheadCaption,
     fade: f32,
-    last_sample_x: f32,
-    last_sample_y: f32,
-    last_sample_time: Instant,
-    vel_x: f32,
-    vel_y: f32,
+    samples: [(Instant, f32, f32); 3],
+    sample_count: usize,
+    avg_tick_dt: f32,
+    last_sample_stationary: bool,
     pred_x: f32,
     pred_y: f32,
     present_this_frame: bool,
 }
 
-/// Per-entity fade-in / fade-out and velocity dead-reckoning tracker for 144 Hz overhead captions.
+impl TrackedOverhead {
+    fn new(caption: OverheadCaption, fade: f32, now: Instant) -> Self {
+        let x = caption.screen_x;
+        let y = caption.screen_y;
+        Self {
+            caption,
+            fade,
+            samples: [(now, x, y); 3],
+            sample_count: 1,
+            avg_tick_dt: DEFAULT_TICK_DT_SEC,
+            last_sample_stationary: false,
+            pred_x: x,
+            pred_y: y,
+            present_this_frame: true,
+        }
+    }
+
+    #[inline]
+    fn latest(&self) -> (Instant, f32, f32) {
+        self.samples[self.sample_count - 1]
+    }
+
+    fn reset_samples(&mut self, t: Instant, x: f32, y: f32) {
+        self.samples = [(t, x, y); 3];
+        self.sample_count = 1;
+        self.last_sample_stationary = false;
+        self.pred_x = x;
+        self.pred_y = y;
+    }
+
+    fn push_sample(&mut self, t: Instant, x: f32, y: f32, stationary: bool) {
+        if self.sample_count < 3 {
+            self.samples[self.sample_count] = (t, x, y);
+            self.sample_count += 1;
+        } else {
+            self.samples[0] = self.samples[1];
+            self.samples[1] = self.samples[2];
+            self.samples[2] = (t, x, y);
+        }
+        self.last_sample_stationary = stationary;
+    }
+
+    fn evaluate(&self, now: Instant) -> (f32, f32) {
+        if self.sample_count <= 1 {
+            let (_, x, y) = self.samples[0];
+            return (x, y);
+        }
+        let delay_sec = (self.avg_tick_dt * 0.85).clamp(MIN_RENDER_DELAY_SEC, MAX_RENDER_DELAY_SEC);
+        let render_time = now
+            .checked_sub(Duration::from_secs_f32(delay_sec))
+            .unwrap_or(self.samples[0].0);
+
+        let oldest = self.samples[0];
+        if render_time <= oldest.0 {
+            return (oldest.1, oldest.2);
+        }
+
+        let newest = self.samples[self.sample_count - 1];
+        if render_time > newest.0 {
+            let prev = self.samples[self.sample_count - 2];
+            let dx = newest.1 - prev.1;
+            let dy = newest.2 - prev.2;
+            let seg_dt = newest.0.saturating_duration_since(prev.0).as_secs_f32();
+            if seg_dt <= 1e-4 || dx * dx + dy * dy < MICRO_JITTER_DEADZONE_SQ {
+                return (newest.1, newest.2);
+            }
+            let vx = (dx / seg_dt).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY);
+            let vy = (dy / seg_dt).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY);
+            let extrap = render_time
+                .saturating_duration_since(newest.0)
+                .as_secs_f32()
+                .min(MAX_EXTRAPOLATION_SEC);
+            let eff_dt = (1.0 - (-EXTRAP_DECAY_RATE * extrap).exp()) / EXTRAP_DECAY_RATE;
+            return (newest.1 + vx * eff_dt, newest.2 + vy * eff_dt);
+        }
+
+        if self.sample_count == 2 {
+            let s0 = self.samples[0];
+            let s1 = self.samples[1];
+            let seg_dt = s1.0.saturating_duration_since(s0.0).as_secs_f32();
+            if seg_dt <= 1e-5 {
+                return (s1.1, s1.2);
+            }
+            let t = (render_time.saturating_duration_since(s0.0).as_secs_f32() / seg_dt)
+                .clamp(0.0, 1.0);
+            let vx = ((s1.1 - s0.1) / seg_dt).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY);
+            let vy = ((s1.2 - s0.2) / seg_dt).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY);
+            return (
+                eval_hermite(s0.1, s1.1, vx, vx, seg_dt, t),
+                eval_hermite(s0.2, s1.2, vy, vy, seg_dt, t),
+            );
+        }
+
+        let s0 = self.samples[0];
+        let s1 = self.samples[1];
+        let s2 = self.samples[2];
+        let dt01 = s1.0.saturating_duration_since(s0.0).as_secs_f32();
+        let dt12 = s2.0.saturating_duration_since(s1.0).as_secs_f32();
+        let d01_x = if dt01 > 1e-5 {
+            ((s1.1 - s0.1) / dt01).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY)
+        } else {
+            0.0
+        };
+        let d01_y = if dt01 > 1e-5 {
+            ((s1.2 - s0.2) / dt01).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY)
+        } else {
+            0.0
+        };
+        let d12_x = if dt12 > 1e-5 {
+            ((s2.1 - s1.1) / dt12).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY)
+        } else {
+            0.0
+        };
+        let d12_y = if dt12 > 1e-5 {
+            ((s2.2 - s1.2) / dt12).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY)
+        } else {
+            0.0
+        };
+        let mid_mx = monotone_tangent(d01_x, d12_x);
+        let mid_my = monotone_tangent(d01_y, d12_y);
+
+        if render_time <= s1.0 {
+            if dt01 <= 1e-5 {
+                return (s1.1, s1.2);
+            }
+            let t =
+                (render_time.saturating_duration_since(s0.0).as_secs_f32() / dt01).clamp(0.0, 1.0);
+            (
+                eval_hermite(s0.1, s1.1, d01_x, mid_mx, dt01, t),
+                eval_hermite(s0.2, s1.2, d01_y, mid_my, dt01, t),
+            )
+        } else {
+            if dt12 <= 1e-5 {
+                return (s2.1, s2.2);
+            }
+            let t =
+                (render_time.saturating_duration_since(s1.0).as_secs_f32() / dt12).clamp(0.0, 1.0);
+            (
+                eval_hermite(s1.1, s2.1, mid_mx, d12_x, dt12, t),
+                eval_hermite(s1.2, s2.2, mid_my, d12_y, dt12, t),
+            )
+        }
+    }
+}
+
+/// Per-entity fade-in / fade-out and delayed Cubic Hermite tracker for 144 Hz overhead captions.
 #[derive(Debug, Default)]
 pub struct OverheadAnimator {
     entries: HashMap<u32, TrackedOverhead>,
@@ -73,7 +241,6 @@ impl OverheadAnimator {
         let dt = dt_sec.clamp(0.001, 0.25);
         let fade_in_sec = (cfg.fade_in_ms.max(1) as f32) / 1000.0;
         let fade_out_sec = (cfg.fade_out_ms.max(1) as f32) / 1000.0;
-        let follow_alpha = 1.0 - (-dt * 45.0).exp();
 
         for entry in self.entries.values_mut() {
             entry.present_this_frame = false;
@@ -82,73 +249,41 @@ impl OverheadAnimator {
         for cap in incoming {
             if let Some(entry) = self.entries.get_mut(&cap.entity_id) {
                 entry.present_this_frame = true;
-                let dx = cap.screen_x - entry.last_sample_x;
-                let dy = cap.screen_y - entry.last_sample_y;
+                let (last_time, last_x, last_y) = entry.latest();
+                let dx = cap.screen_x - last_x;
+                let dy = cap.screen_y - last_y;
                 let dist_sq = dx * dx + dy * dy;
 
                 if dist_sq >= TELEPORT_THRESHOLD_SQ {
-                    entry.last_sample_x = cap.screen_x;
-                    entry.last_sample_y = cap.screen_y;
-                    entry.last_sample_time = now;
-                    entry.vel_x = 0.0;
-                    entry.vel_y = 0.0;
-                    entry.pred_x = cap.screen_x;
-                    entry.pred_y = cap.screen_y;
+                    entry.reset_samples(now, cap.screen_x, cap.screen_y);
                 } else if dist_sq >= MICRO_JITTER_DEADZONE_SQ {
-                    let sample_dt = now
-                        .saturating_duration_since(entry.last_sample_time)
-                        .as_secs_f32()
-                        .clamp(0.008, 0.12);
-                    let raw_vx = (dx / sample_dt).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY);
-                    let raw_vy = (dy / sample_dt).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY);
-                    entry.vel_x = entry.vel_x * 0.35 + raw_vx * 0.65;
-                    entry.vel_y = entry.vel_y * 0.35 + raw_vy * 0.65;
-                    entry.last_sample_x = cap.screen_x;
-                    entry.last_sample_y = cap.screen_y;
-                    entry.last_sample_time = now;
-                } else {
-                    let idle_sec = now
-                        .saturating_duration_since(entry.last_sample_time)
-                        .as_secs_f32();
-                    if idle_sec > VELOCITY_DAMP_GRACE_SEC {
-                        let damp = (-dt * VELOCITY_BRAKE_RATE).exp();
-                        entry.vel_x *= damp;
-                        entry.vel_y *= damp;
-                        if entry.vel_x.abs() < 1e-4 {
-                            entry.vel_x = 0.0;
+                    if now > last_time {
+                        let sample_dt = now.duration_since(last_time).as_secs_f32();
+                        if !entry.last_sample_stationary && (0.004..=0.12).contains(&sample_dt) {
+                            entry.avg_tick_dt = (entry.avg_tick_dt * 0.75 + sample_dt * 0.25)
+                                .clamp(MIN_TICK_DT_SEC, MAX_TICK_DT_SEC);
                         }
-                        if entry.vel_y.abs() < 1e-4 {
-                            entry.vel_y = 0.0;
-                        }
+                        entry.push_sample(now, cap.screen_x, cap.screen_y, false);
                     }
+                    let (px, py) = entry.evaluate(now);
+                    entry.pred_x = px;
+                    entry.pred_y = py;
+                } else {
+                    let idle_sec = now.saturating_duration_since(last_time).as_secs_f32();
+                    if idle_sec >= entry.avg_tick_dt * 0.9 {
+                        entry.push_sample(now, last_x, last_y, true);
+                    }
+                    let (px, py) = entry.evaluate(now);
+                    entry.pred_x = px;
+                    entry.pred_y = py;
                 }
-
-                let extrap_dt = now
-                    .saturating_duration_since(entry.last_sample_time)
-                    .as_secs_f32()
-                    .min(MAX_EXTRAPOLATION_SEC);
-                let target_x = entry.last_sample_x + entry.vel_x * extrap_dt;
-                let target_y = entry.last_sample_y + entry.vel_y * extrap_dt;
-                entry.pred_x += (target_x - entry.pred_x) * follow_alpha;
-                entry.pred_y += (target_y - entry.pred_y) * follow_alpha;
 
                 entry.caption = cap.clone();
                 entry.fade = (entry.fade + dt / fade_in_sec).min(1.0);
             } else {
                 self.entries.insert(
                     cap.entity_id,
-                    TrackedOverhead {
-                        caption: cap.clone(),
-                        fade: (dt / fade_in_sec).min(1.0),
-                        last_sample_x: cap.screen_x,
-                        last_sample_y: cap.screen_y,
-                        last_sample_time: now,
-                        vel_x: 0.0,
-                        vel_y: 0.0,
-                        pred_x: cap.screen_x,
-                        pred_y: cap.screen_y,
-                        present_this_frame: true,
-                    },
+                    TrackedOverhead::new(cap.clone(), (dt / fade_in_sec).min(1.0), now),
                 );
             }
         }
@@ -626,6 +761,7 @@ mod tests {
             ..Default::default()
         };
         let mut anim = OverheadAnimator::default();
+        let mut t = Instant::now();
         let cap = OverheadCaption {
             entity_id: 7,
             screen_x: 0.40,
@@ -638,14 +774,15 @@ mod tests {
         };
 
         // Halfway through fade-in (50ms / 100ms = 0.5)
-        anim.step(std::slice::from_ref(&cap), &cfg, 0.05);
+        anim.step_at(std::slice::from_ref(&cap), &cfg, 0.05, t);
         assert!(anim.is_animating());
         let resolved = anim.resolved_captions();
         assert_eq!(resolved.len(), 1);
         assert!((resolved[0].alpha - 0.5).abs() < 1e-4);
 
         // Complete fade-in
-        anim.step(std::slice::from_ref(&cap), &cfg, 0.06);
+        t += Duration::from_millis(60);
+        anim.step_at(std::slice::from_ref(&cap), &cfg, 0.06, t);
         let resolved = anim.resolved_captions();
         assert!((resolved[0].alpha - 1.0).abs() < 1e-4);
         assert!(!anim.is_animating());
@@ -653,7 +790,8 @@ mod tests {
         // Tiny < 1.5px jitter stays locked inside deadzone
         let mut jitter = cap.clone();
         jitter.screen_x = 0.4002;
-        anim.step(&[jitter], &cfg, 0.016);
+        t += Duration::from_millis(16);
+        anim.step_at(&[jitter], &cfg, 0.016, t);
         let resolved = anim.resolved_captions();
         assert!((resolved[0].screen_x - 0.40).abs() < 1e-5);
 
@@ -663,28 +801,34 @@ mod tests {
             compute_overhead_font_px(3840.0, 2160.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
         assert!((px_4k - px_1080 * 2.0).abs() < 0.5);
 
-        // Real movement smoothly converges toward target without snapping
+        // Real movement smoothly interpolates toward target without snapping
         let mut moved = cap.clone();
         moved.screen_x = 0.42;
-        anim.step(&[moved], &cfg, 0.016);
+        t += Duration::from_millis(33);
+        anim.step_at(std::slice::from_ref(&moved), &cfg, 0.033, t);
+        t += Duration::from_millis(16);
+        anim.step_at(&[moved], &cfg, 0.016, t);
         let resolved = anim.resolved_captions();
-        assert!(resolved[0].screen_x > 0.405 && resolved[0].screen_x <= 0.425);
+        assert!(resolved[0].screen_x > 0.405 && resolved[0].screen_x <= 0.42);
 
-        // Large camera cut (>0.18) teleports immediately and resets velocity
+        // Large camera cut (>0.18) teleports immediately
         let mut cut = cap.clone();
         cut.screen_x = 0.75;
-        anim.step(&[cut], &cfg, 0.016);
+        t += Duration::from_millis(16);
+        anim.step_at(&[cut], &cfg, 0.016, t);
         let resolved = anim.resolved_captions();
         assert!((resolved[0].screen_x - 0.75).abs() < 1e-5);
 
         // Speaker stops talking -> fades out smoothly then disappears
-        anim.step(&[], &cfg, 0.10);
+        t += Duration::from_millis(100);
+        anim.step_at(&[], &cfg, 0.10, t);
         assert!(anim.is_animating());
         let resolved = anim.resolved_captions();
         assert_eq!(resolved.len(), 1);
         assert!((resolved[0].alpha - 0.5).abs() < 1e-4);
 
-        anim.step(&[], &cfg, 0.12);
+        t += Duration::from_millis(120);
+        anim.step_at(&[], &cfg, 0.12, t);
         assert!(anim.resolved_captions().is_empty());
         assert!(!anim.is_animating());
     }
@@ -706,16 +850,22 @@ mod tests {
         };
         anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t0);
 
-        let t1 = t0 + std::time::Duration::from_millis(33);
+        let t1 = t0 + Duration::from_millis(33);
         cap.screen_x = 0.333;
         anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t1);
 
+        let mut prev = anim.resolved_captions()[0].screen_x;
         for step in 1..=4 {
-            let t = t1 + std::time::Duration::from_millis(7 * step);
+            let t = t1 + Duration::from_millis(7 * step);
             anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+            let cur = anim.resolved_captions()[0].screen_x;
+            assert!(
+                cur > prev,
+                "expected monotonic advance: prev={prev}, cur={cur}"
+            );
+            prev = cur;
         }
-        let mid = anim.resolved_captions()[0].screen_x;
-        assert!(mid > 0.333 && mid < 0.36);
+        assert!(prev > 0.32 && prev <= 0.334, "unexpected mid={prev}");
     }
 
     #[test]
@@ -735,81 +885,85 @@ mod tests {
         };
         anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
 
-        // Ramp to high velocity across 3 samples.
+        // Steady 30 Hz motion across 3 samples.
         for i in 1..=3 {
-            t += std::time::Duration::from_millis(16);
-            cap.screen_x = 0.20 + 0.04 * i as f32;
+            t += Duration::from_millis(33);
+            cap.screen_x = 0.20 + 0.03 * i as f32;
             anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
         }
         let stop_x = cap.screen_x;
         let mut max_overshoot = 0.0f32;
         for _ in 0..30 {
-            t += std::time::Duration::from_millis(7);
+            t += Duration::from_millis(7);
             anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
             let x = anim.resolved_captions()[0].screen_x;
             max_overshoot = max_overshoot.max(x - stop_x);
         }
         assert!(
-            max_overshoot < 0.05,
+            max_overshoot < 0.003,
             "sudden-stop overshoot too large: {max_overshoot}"
         );
         let settled = anim.resolved_captions()[0].screen_x;
         assert!(
-            (settled - stop_x).abs() < 0.005,
+            (settled - stop_x).abs() < 1e-5,
             "settled={settled}, stop_x={stop_x}"
         );
     }
 
     #[test]
-    fn overhead_animator_keeps_velocity_across_30hz_interval_then_brakes_after_grace() {
+    fn overhead_animator_reverses_pan_direction_smoothly_without_snap() {
         let cfg = NpcOverheadConfig::default();
         let mut anim = OverheadAnimator::default();
         let mut t = Instant::now();
         let mut cap = OverheadCaption {
             entity_id: 88,
-            screen_x: 0.25,
+            screen_x: 0.30,
             screen_y: 0.45,
             distance_m: 5.0,
             distance_scale: 1.0,
             alpha: 1.0,
-            source: "Cruise".into(),
-            translated: "巡航".into(),
+            source: "Pan".into(),
+            translated: "转头".into(),
         };
         anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
 
-        // Two 30Hz (33.3ms) samples establish steady horizontal velocity.
-        for i in 1..=2 {
-            t += std::time::Duration::from_micros(33_333);
-            cap.screen_x = 0.25 + 0.02 * i as f32;
-            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+        // Move right at 30 Hz (33 ms): 0.30 -> 0.34 -> 0.38, then reverse left: 0.34 -> 0.30.
+        let targets = [0.34, 0.38, 0.34, 0.30];
+        let mut prev_x = cap.screen_x;
+        let mut max_step = 0.0f32;
+        let mut max_x = 0.0f32;
+        for target in targets {
+            for _ in 0..4 {
+                t += Duration::from_millis(7);
+                anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+                let x = anim.resolved_captions()[0].screen_x;
+                max_step = max_step.max((x - prev_x).abs());
+                max_x = max_x.max(x);
+                prev_x = x;
+            }
+            t += Duration::from_millis(5);
+            cap.screen_x = target;
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.005, t);
+            let x = anim.resolved_captions()[0].screen_x;
+            max_step = max_step.max((x - prev_x).abs());
+            max_x = max_x.max(x);
+            prev_x = x;
         }
-        let steady_vel = anim.entries.get(&88).unwrap().vel_x;
+        for _ in 0..5 {
+            t += Duration::from_millis(7);
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+            let x = anim.resolved_captions()[0].screen_x;
+            max_step = max_step.max((x - prev_x).abs());
+            max_x = max_x.max(x);
+            prev_x = x;
+        }
         assert!(
-            steady_vel > 0.4,
-            "expected steady velocity, got {steady_vel}"
+            max_x <= 0.38 + 0.003,
+            "reversal overshot peak 0.38: max_x={max_x}"
         );
-
-        // Render frames across the full 33.3ms inter-sample gap (and mild jitter up to 42ms)
-        // must not decay velocity.
-        for _ in 0..6 {
-            t += std::time::Duration::from_millis(7);
-            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
-            let v = anim.entries.get(&88).unwrap().vel_x;
-            assert!(
-                (v - steady_vel).abs() < 1e-6,
-                "velocity decayed during 30Hz grace window: before={steady_vel}, now={v}"
-            );
-        }
-
-        // Once stopped past 50ms, strong exponential braking drives velocity rapidly to zero.
-        for _ in 0..25 {
-            t += std::time::Duration::from_millis(7);
-            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
-        }
-        let braked_vel = anim.entries.get(&88).unwrap().vel_x;
         assert!(
-            braked_vel.abs() < 1e-3,
-            "expected velocity braked near zero after >50ms stop, got {braked_vel}"
+            max_step < 0.02,
+            "direction reversal caused snap: max_step={max_step}"
         );
     }
 

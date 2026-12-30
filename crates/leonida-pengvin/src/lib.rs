@@ -2538,6 +2538,43 @@ mod tests {
         assert!(!state.runtime.lock().settings.open);
         assert!(!focus_active.load(Ordering::SeqCst));
 
+        // Keyboard ergonomics: Tab / Shift+Tab / Arrow / Esc while panel is open.
+        assert_eq!(state.on_gamepad(&released), chord.buttons);
+        assert_eq!(state.on_gamepad(&chord), PAD_NAV_MASK);
+        assert_eq!(state.on_gamepad(&released), PAD_NAV_MASK);
+        assert!(state.runtime.lock().settings.open);
+        assert!(focus_active.load(Ordering::SeqCst));
+        assert!(state.on_key(0x09, true, 0));
+        assert!(state.on_key(0x09, false, 0));
+        {
+            let rt = state.runtime.lock();
+            assert_eq!(rt.settings.view(&rt.config, "en", &BTreeMap::new()).page, 1);
+        }
+        assert!(state.on_key(0x09, true, MOD_SHIFT));
+        assert!(state.on_key(0x09, false, MOD_SHIFT));
+        {
+            let rt = state.runtime.lock();
+            assert_eq!(rt.settings.view(&rt.config, "en", &BTreeMap::new()).page, 0);
+        }
+        assert!(state.on_key(0x28, true, 0));
+        assert!(state.on_key(0x28, false, 0));
+        {
+            let rt = state.runtime.lock();
+            assert_eq!(
+                rt.settings
+                    .view(&rt.config, "en", &BTreeMap::new())
+                    .selected,
+                1
+            );
+        }
+        assert!(state.on_key(0x26, true, 0));
+        assert!(state.on_key(0x26, false, 0));
+        assert!(state.on_key(0x1b, true, 0));
+        assert!(!state.runtime.lock().settings.open);
+        assert!(!focus_active.load(Ordering::SeqCst));
+        assert!(state.on_key(0x1b, false, 0));
+        assert!(!state.on_key(0x1b, false, 0));
+
         let overlay_state = hud::test_overlay::MockOverlayState::default();
         state.on_overlay(&hud::test_overlay::make_mock_overlay(&overlay_state));
         state.runtime.lock().config.general.enabled = false;

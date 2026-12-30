@@ -580,6 +580,7 @@ pub struct VicehookRenderer<O: VicehookTextureOps> {
     start_time: Instant,
     width: u32,
     height: u32,
+    skip_overhead: bool,
     _com_guard: ComGuard,
 }
 
@@ -620,8 +621,13 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             start_time: Instant::now(),
             width: width.max(1),
             height: height.max(1),
+            skip_overhead: false,
             _com_guard: com_guard,
         })
+    }
+
+    pub fn set_skip_overhead(&mut self, skip: bool) {
+        self.skip_overhead = skip;
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -803,7 +809,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         let ui_locale = Locale::resolve_system(&cfg.general.ui_language);
         let dialogue_lines = snap.effective_dialogue_lines();
 
-        if snap.visible && cfg.npc.display != ChannelDisplayMode::Off {
+        if !self.skip_overhead && snap.visible && cfg.npc.display != ChannelDisplayMode::Off {
             self.overhead_animator
                 .step(&snap.overhead_captions, &cfg.npc, dt_sec);
             let resolved = self.overhead_animator.resolved_captions();

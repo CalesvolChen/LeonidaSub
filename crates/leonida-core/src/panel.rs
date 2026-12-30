@@ -367,7 +367,7 @@ impl Settings {
         self.notice = None;
         self.using_pad = is_gamepad_nav(key.vk);
         if self.capturing {
-            if (key.vk == 0xbd || key.vk == VK_GAMEPAD_B) && key.mods == 0 {
+            if matches!(key.vk, 0x1b | 0xbd | VK_GAMEPAD_B) && key.mods == 0 {
                 self.capturing = false;
                 return Event::None;
             }
@@ -375,7 +375,7 @@ impl Settings {
                 return Event::None;
             }
             if let Binding(action) = self.item() {
-                let key = if key.vk == 0xbb && key.mods == 0 {
+                let key = if matches!(key.vk, 0x08 | 0x2e | 0xbb) && key.mods == 0 {
                     Chord { vk: 0, mods: 0 }
                 } else {
                     key
@@ -391,19 +391,32 @@ impl Settings {
         if self.open {
             let len = PAGES[self.page].len();
             match (key.vk, key.mods) {
-                (0x23 | VK_GAMEPAD_RIGHT_SHOULDER, 0) => {
+                (0x09 | 0x23 | VK_GAMEPAD_RIGHT_SHOULDER, 0) => {
                     self.page = next(&TABS, &TABS[self.page], true);
                     self.row = 0;
                 }
-                (VK_GAMEPAD_LEFT_SHOULDER, 0) => {
+                (0x09, crate::controls::SHIFT) | (VK_GAMEPAD_LEFT_SHOULDER, 0) => {
                     self.page = next(&TABS, &TABS[self.page], false);
                     self.row = 0;
                 }
-                (VK_GAMEPAD_B, 0) => self.dismiss(),
-                (0x21 | VK_GAMEPAD_DPAD_UP, 0) => self.row = (self.row + len - 1) % len,
-                (0x22 | VK_GAMEPAD_DPAD_DOWN, 0) => self.row = (self.row + 1) % len,
-                (0xbd | 0xbb | VK_GAMEPAD_DPAD_LEFT | VK_GAMEPAD_DPAD_RIGHT | VK_GAMEPAD_A, 0) => {
-                    let forward = matches!(key.vk, 0xbb | VK_GAMEPAD_DPAD_RIGHT | VK_GAMEPAD_A);
+                (0x1b | VK_GAMEPAD_B, 0) => self.dismiss(),
+                (0x21 | 0x26 | VK_GAMEPAD_DPAD_UP, 0) => self.row = (self.row + len - 1) % len,
+                (0x22 | 0x28 | VK_GAMEPAD_DPAD_DOWN, 0) => self.row = (self.row + 1) % len,
+                (
+                    0x0d
+                    | 0x25
+                    | 0x27
+                    | 0xbd
+                    | 0xbb
+                    | VK_GAMEPAD_DPAD_LEFT
+                    | VK_GAMEPAD_DPAD_RIGHT
+                    | VK_GAMEPAD_A,
+                    0,
+                ) => {
+                    let forward = matches!(
+                        key.vk,
+                        0x0d | 0x27 | 0xbb | VK_GAMEPAD_DPAD_RIGHT | VK_GAMEPAD_A
+                    );
                     match self.item() {
                         Binding(_) if forward => self.capturing = true,
                         EditLayout if forward => {
@@ -496,14 +509,14 @@ impl Settings {
         let mut hints = vec![];
         if self.capturing {
             if self.item() != Binding(Action::Panel) {
-                hints.push(("=", t(M::Clear)));
+                hints.push(("Del", t(M::Clear)));
             }
-            hints.push((if self.using_pad { "B" } else { "−" }, t(M::Cancel)));
+            hints.push((if self.using_pad { "B" } else { "Esc" }, t(M::Cancel)));
         } else {
             let (page, select, confirm, adjust) = if self.using_pad {
                 ("LB / RB", "↑ / ↓", "A", "← / →")
             } else {
-                ("End", "PgUp / PgDn", "=", "− / =")
+                ("Tab", "↑ / ↓", "Enter", "← / →")
             };
             hints.push((page, t(M::Page)));
             hints.push((select, t(M::Move)));

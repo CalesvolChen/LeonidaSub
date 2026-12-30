@@ -59,7 +59,7 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, IDXGISwapChain3,
     DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
     DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
 pub struct DCompRenderer {
@@ -181,7 +181,7 @@ impl DCompRenderer {
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
             BufferCount: 2,
             Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
             Flags: 0,
         };
@@ -344,6 +344,7 @@ impl DCompRenderer {
             slot.cached_layout = None;
             slot.has_pos = false;
             slot.has_scale = false;
+            slot.has_committed = false;
         }
         self.bind_target_bitmap()?;
         unsafe {
@@ -663,8 +664,10 @@ impl DCompRenderer {
                 || slot.surface.is_none()
                 || slot.surface_w < req_w
                 || slot.surface_h < req_h;
+            let mut surface_redrawn = false;
 
             if needs_redraw {
+                surface_redrawn = true;
                 let need_new_surface =
                     slot.surface.is_none() || slot.surface_w < req_w || slot.surface_h < req_h;
                 if need_new_surface {
@@ -814,66 +817,77 @@ impl DCompRenderer {
             let target_y = (p_box.rect.y + p_box.rect.h) - center_y;
 
             let is_new_entity = !slot.has_pos || slot.entity_id != Some(item.entity_id);
+            let slot_dirty = !slot.has_committed
+                || is_new_entity
+                || surface_redrawn
+                || (target_x - slot.last_x).abs() >= 0.25
+                || (target_y - slot.last_y).abs() >= 0.25
+                || (item.alpha - slot.last_opacity).abs() >= 0.005
+                || (item.target_scale - slot.last_scale).abs() >= 0.002;
 
-            // C0-continuous GPU scale interpolation at 144 Hz
-            let disp_scale = slot.current_displayed_scale(now);
-            let scale_delta = item.target_scale - disp_scale;
-            unsafe {
-                slot.scale_transform.SetCenterX2(center_x)?;
-                slot.scale_transform.SetCenterY2(center_y)?;
-            }
-            if is_new_entity || !slot.has_scale {
+            if slot_dirty {
+                // C0-continuous GPU scale interpolation at 144 Hz
+                let disp_scale = slot.current_displayed_scale(now);
+                let scale_delta = item.target_scale - disp_scale;
                 unsafe {
-                    slot.scale_transform.SetScaleX2(item.target_scale)?;
-                    slot.scale_transform.SetScaleY2(item.target_scale)?;
+                    slot.scale_transform.SetCenterX2(center_x)?;
+                    slot.scale_transform.SetCenterY2(center_y)?;
                 }
-                slot.scale_start = item.target_scale;
-                slot.scale_end = item.target_scale;
-                slot.scale_start_time = now;
-                slot.scale_dur_sec = 0.0;
-                slot.has_scale = true;
-            } else if scale_delta.abs() < 0.002 {
+                if is_new_entity || !slot.has_scale {
+                    unsafe {
+                        slot.scale_transform.SetScaleX2(item.target_scale)?;
+                        slot.scale_transform.SetScaleY2(item.target_scale)?;
+                    }
+                    slot.scale_start = item.target_scale;
+                    slot.scale_end = item.target_scale;
+                    slot.scale_start_time = now;
+                    slot.scale_dur_sec = 0.0;
+                    slot.has_scale = true;
+                } else if scale_delta.abs() < 0.002 {
+                    unsafe {
+                        slot.scale_transform.SetScaleX2(disp_scale)?;
+                        slot.scale_transform.SetScaleY2(disp_scale)?;
+                    }
+                    slot.scale_start = disp_scale;
+                    slot.scale_end = disp_scale;
+                    slot.scale_start_time = now;
+                    slot.scale_dur_sec = 0.0;
+                } else {
+                    let vs = scale_delta / (interp_sec as f32);
+                    let anim_sx = unsafe { self.dcomp_device.CreateAnimation() }?;
+                    let anim_sy = unsafe { self.dcomp_device.CreateAnimation() }?;
+                    unsafe {
+                        anim_sx.AddCubic(0.0, disp_scale, vs, 0.0, 0.0)?;
+                        anim_sx.End(interp_sec, item.target_scale)?;
+                        anim_sy.AddCubic(0.0, disp_scale, vs, 0.0, 0.0)?;
+                        anim_sy.End(interp_sec, item.target_scale)?;
+                        slot.scale_transform.SetScaleX(&anim_sx)?;
+                        slot.scale_transform.SetScaleY(&anim_sy)?;
+                    }
+                    slot.scale_start = disp_scale;
+                    slot.scale_end = item.target_scale;
+                    slot.scale_start_time = now;
+                    slot.scale_dur_sec = interp_sec;
+                }
+
                 unsafe {
-                    slot.scale_transform.SetScaleX2(disp_scale)?;
-                    slot.scale_transform.SetScaleY2(disp_scale)?;
+                    slot.visual.SetOffsetX2(target_x)?;
+                    slot.visual.SetOffsetY2(target_y)?;
+                    slot.visual.SetTransform(&slot.scale_transform)?;
+                    slot.effect_group.SetOpacity2(item.alpha)?;
+                    slot.visual.SetEffect(&slot.effect_group)?;
                 }
-                slot.scale_start = disp_scale;
-                slot.scale_end = disp_scale;
-                slot.scale_start_time = now;
-                slot.scale_dur_sec = 0.0;
-            } else {
-                let vs = scale_delta / (interp_sec as f32);
-                let anim_sx = unsafe { self.dcomp_device.CreateAnimation() }?;
-                let anim_sy = unsafe { self.dcomp_device.CreateAnimation() }?;
-                unsafe {
-                    anim_sx.AddCubic(0.0, disp_scale, vs, 0.0, 0.0)?;
-                    anim_sx.End(interp_sec, item.target_scale)?;
-                    anim_sy.AddCubic(0.0, disp_scale, vs, 0.0, 0.0)?;
-                    anim_sy.End(interp_sec, item.target_scale)?;
-                    slot.scale_transform.SetScaleX(&anim_sx)?;
-                    slot.scale_transform.SetScaleY(&anim_sy)?;
-                }
-                slot.scale_start = disp_scale;
-                slot.scale_end = item.target_scale;
-                slot.scale_start_time = now;
-                slot.scale_dur_sec = interp_sec;
-            }
 
-            unsafe {
-                slot.visual.SetOffsetX2(target_x)?;
-                slot.visual.SetOffsetY2(target_y)?;
+                slot.has_pos = true;
+                slot.last_x = target_x;
+                slot.last_y = target_y;
+                slot.last_opacity = item.alpha;
+                slot.last_scale = item.target_scale;
+                slot.has_committed = true;
+                slot.entity_id = Some(item.entity_id);
+                slot.visible = true;
+                any_changed = true;
             }
-            slot.has_pos = true;
-
-            unsafe {
-                slot.visual.SetTransform(&slot.scale_transform)?;
-                slot.effect_group.SetOpacity2(item.alpha)?;
-                slot.visual.SetEffect(&slot.effect_group)?;
-            }
-
-            slot.entity_id = Some(item.entity_id);
-            slot.visible = true;
-            any_changed = true;
         }
 
         if any_changed {
@@ -1765,6 +1779,47 @@ impl Drop for DCompRenderer {
     }
 }
 
+pub(crate) fn lyrics_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) -> Option<u64> {
+    if !snap.visible || !panel_visible(&snap.lyrics, &cfg.music, cfg.render.opacity) {
+        return None;
+    }
+    let window = LyricsWindow::new(
+        &snap.lyrics,
+        cfg.music.max_visible_lines.min(MAX_LYRICS_LINE_SLOTS),
+    );
+    let header = header_visible(&snap.lyrics, &cfg.music);
+    if !header && window.lines.is_empty() {
+        return None;
+    }
+
+    let mut hash = DefaultHasher::new();
+    snap.lyrics.station_name.hash(&mut hash);
+    snap.lyrics.track_title.hash(&mut hash);
+    snap.lyrics.artist.hash(&mut hash);
+    cfg.music.show_header_card.hash(&mut hash);
+    (cfg.music.display as u8).hash(&mut hash);
+    cfg.music.max_visible_lines.hash(&mut hash);
+    cfg.music.font_scale.to_bits().hash(&mut hash);
+    cfg.music.width_px.to_bits().hash(&mut hash);
+    cfg.music.right_margin_px.to_bits().hash(&mut hash);
+    cfg.music.background_opacity.to_bits().hash(&mut hash);
+    cfg.music.offset_x.to_bits().hash(&mut hash);
+    cfg.music.offset_y.to_bits().hash(&mut hash);
+    cfg.render.ui_scale.to_bits().hash(&mut hash);
+    cfg.render.outline.hash(&mut hash);
+    cfg.render.opacity.to_bits().hash(&mut hash);
+    Locale::resolve(&cfg.general.language, "en").hash(&mut hash);
+    snap.lyrics.alpha.to_bits().hash(&mut hash);
+    window.anchor.hash(&mut hash);
+    window.active.hash(&mut hash);
+    for line in window.lines {
+        line.index.hash(&mut hash);
+        line.source.hash(&mut hash);
+        line.translated.hash(&mut hash);
+    }
+    Some(hash.finish())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_probe_status_line(
     ctx: &ID2D1DeviceContext,
@@ -2481,6 +2536,57 @@ mod tests {
         let relocalized = key(&panel, &cfg, 1440);
         assert_ne!(toggled.state, relocalized.state);
         assert_eq!(toggled.chrome, relocalized.chrome);
+    }
+
+    #[test]
+    fn lyrics_content_hash_ignores_position_jitter_and_tracks_visible_changes() {
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        let mut cfg = LeonidaConfig::default();
+        assert_eq!(lyrics_content_hash(&snap, &cfg), None);
+
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.track_title = "Vice Nights".into();
+        snap.lyrics.artist = "Sunset".into();
+        snap.lyrics.active_index = Some(1);
+        snap.lyrics.position_sec = 4.2;
+        snap.lyrics.lines = (0..4)
+            .map(|index| leonida_core::LyricsLine {
+                index,
+                start_sec: index as f32 * 4.0,
+                end_sec: index as f32 * 4.0 + 3.5,
+                source: format!("Line {index}"),
+                translated: format!("第 {index} 行"),
+                is_active: index == 1,
+                progress: 0.25,
+            })
+            .collect();
+
+        let base = lyrics_content_hash(&snap, &cfg).expect("visible lyrics should hash");
+        snap.lyrics.position_sec = 5.9;
+        assert_eq!(lyrics_content_hash(&snap, &cfg), Some(base));
+
+        snap.lyrics.active_index = Some(2);
+        let next_line = lyrics_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(base, next_line);
+
+        cfg.music.offset_x = -0.25;
+        let moved_x = lyrics_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(next_line, moved_x);
+
+        cfg.music.offset_y = 0.15;
+        let moved_y = lyrics_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(moved_x, moved_y);
+
+        snap.lyrics.alpha = 0.5;
+        let faded = lyrics_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(moved_y, faded);
+
+        snap.visible = false;
+        assert_eq!(lyrics_content_hash(&snap, &cfg), None);
     }
 
     #[test]

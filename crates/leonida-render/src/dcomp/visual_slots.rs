@@ -328,6 +328,11 @@ pub(super) struct OverheadVisualSlot {
     pub(super) cached_layout: Option<(OverheadCacheKey, OverheadLayout)>,
     pub(super) visible: bool,
     pub(super) has_pos: bool,
+    pub(super) last_x: f32,
+    pub(super) last_y: f32,
+    pub(super) last_opacity: f32,
+    pub(super) last_scale: f32,
+    pub(super) has_committed: bool,
     // C0-continuous GPU scale animation state
     pub(super) has_scale: bool,
     pub(super) scale_start: f32,
@@ -360,6 +365,11 @@ impl OverheadVisualSlot {
             cached_layout: None,
             visible: false,
             has_pos: false,
+            last_x: 0.0,
+            last_y: 0.0,
+            last_opacity: 0.0,
+            last_scale: 1.0,
+            has_committed: false,
             has_scale: false,
             scale_start: 1.0,
             scale_end: 1.0,
@@ -392,6 +402,7 @@ impl OverheadVisualSlot {
         self.cached_layout = None;
         self.has_pos = false;
         self.has_scale = false;
+        self.has_committed = false;
         Ok(true)
     }
 }
