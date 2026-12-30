@@ -605,6 +605,16 @@ impl Search {
                 self.games.insert(id, game);
             }
         }
+        self.probe_runner(root, default_kind);
+        // Native-mode launchers keep the runner (vise_core.dll / ViceHook.dll) and its
+        // plugins/ or mods/ directories one fixed `native/` layer below the game root.
+        let native = root.join("native");
+        if regular(&native, true) && !backup(&native) {
+            self.probe_runner(&native, default_kind);
+        }
+    }
+
+    fn probe_runner(&mut self, root: &Path, default_kind: RuntimeKind) {
         // Pure VISE detection: runner dir has vise_core.dll -> target plugins/
         if regular(&root.join(VISE_CORE), false) {
             let plugins = root.join("plugins");
@@ -1487,6 +1497,84 @@ mod tests {
         assert_eq!(found[0].mods, plugins);
         assert!(!plugins.join(HOOK).exists());
         assert!(validate(&plugins).is_ok());
+    }
+
+    #[test]
+    fn native_wrapped_pure_vise_is_discovered_from_game_root_and_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("GTAVI-native");
+        let native = game.join("native");
+        let plugins = native.join("plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        fs::create_dir_all(native.join("mods")).unwrap();
+        fs::create_dir_all(native.join("LeonidaSub/db")).unwrap();
+        fs::write(game.join(GAME), []).unwrap();
+        fs::write(game.join("audio.rpf"), []).unwrap();
+        fs::write(native.join(VISE_CORE), b"vise").unwrap();
+        // A VISE bridge ViceHook.dll beside vise_core.dll must not make native/ a mods target.
+        fs::write(native.join(HOOK), b"bridge").unwrap();
+
+        let canon = |p: &Path| fs::canonicalize(p).unwrap();
+        for explicit in [&game, &native, &plugins] {
+            let found = discover(Some(explicit)).unwrap();
+            assert_eq!(found.len(), 1, "explicit {}", explicit.display());
+            assert_eq!(found[0].kind, RuntimeKind::VisePure);
+            assert_eq!(canon(&found[0].mods), canon(&plugins));
+            assert_eq!(found[0].game.as_deref().map(canon), Some(canon(&game)));
+            assert!(validate_installation(&found[0]).is_ok());
+        }
+
+        let mut probe = Search::default();
+        probe.probe(&game);
+        let probed = probe.finish(None).unwrap();
+        assert_eq!(probed.len(), 1);
+        assert_eq!(canon(&probed[0].mods), canon(&plugins));
+
+        let mut children = Search::default();
+        children.children(temp.path());
+        let scanned = children.finish(None).unwrap();
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(canon(&scanned[0].mods), canon(&plugins));
+        assert_eq!(scanned[0].kind, RuntimeKind::VisePure);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_wrapped_vicehook_dll_is_discovered_from_game_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path();
+        let game = local.join("GTAVI-VH-Native");
+        let mods = game.join("native/mods");
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(game.join(GAME), []).unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/vicehook.rs");
+        let built = local.join("fixture-hook.dll");
+        assert!(std::process::Command::new("rustc")
+            .current_dir(local)
+            .args(["--edition=2021", "--crate-type=cdylib", "-o"])
+            .arg(&built)
+            .arg(fixture)
+            .status()
+            .unwrap()
+            .success());
+        fs::copy(&built, mods.join(HOOK)).unwrap();
+
+        let found = discover(Some(&game)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, RuntimeKind::ViceHook);
+        assert_eq!(
+            fs::canonicalize(&found[0].mods).unwrap(),
+            fs::canonicalize(&mods).unwrap()
+        );
+        assert_eq!(
+            found[0]
+                .game
+                .as_deref()
+                .map(|p| fs::canonicalize(p).unwrap()),
+            Some(fs::canonicalize(&game).unwrap())
+        );
+        assert!(validate_installation(&found[0]).is_ok());
     }
 
     #[test]
